@@ -43,6 +43,7 @@
 #include <clutter/x11/clutter-x11.h>
 #include <gtk/gtkx.h>
 #include <gdk/gdkx.h>
+#include <X11/Xatom.h>
 #ifdef HAVE_XINERAMA
 #include <X11/extensions/Xinerama.h>
 #endif
@@ -1370,6 +1371,102 @@ static void _xfdashboard_window_tracker_window_x11_window_tracker_window_set_geo
 								inX, inY, inWidth, inHeight);
 }
 
+/* Get size of invisible borders, i.e. shadows, which windows drawing their own
+ * decoration add around their visible frame. They are zero for other windows.
+ */
+static void _xfdashboard_window_tracker_window_x11_get_invisible_borders(XfdashboardWindowTrackerWindowX11 *self,
+																			GtkBorder *outBorders)
+{
+	XfdashboardWindowTrackerWindowX11Private	*priv;
+	Display										*display;
+	Atom										actualType;
+	int											actualFormat;
+	unsigned long								numberItems;
+	unsigned long								bytesRemaining;
+	unsigned char								*data;
+	int											status;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WINDOW_X11(self));
+	g_return_if_fail(outBorders);
+
+	priv=self->priv;
+	data=NULL;
+
+	outBorders->left=outBorders->right=outBorders->top=outBorders->bottom=0;
+
+	display=GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
+
+	/* The window might have been closed in the meantime */
+	clutter_x11_trap_x_errors();
+	status=XGetWindowProperty(display,
+								wnck_window_get_xid(priv->window),
+								XInternAtom(display, "_GTK_FRAME_EXTENTS", False),
+								0, 4,
+								False,
+								XA_CARDINAL,
+								&actualType,
+								&actualFormat,
+								&numberItems,
+								&bytesRemaining,
+								&data);
+	if(clutter_x11_untrap_x_errors()==0 &&
+		status==Success &&
+		data &&
+		actualType==XA_CARDINAL &&
+		actualFormat==32 &&
+		numberItems==4)
+	{
+		unsigned long							*extents=(unsigned long*)data;
+
+		/* Order is left, right, top and bottom */
+		outBorders->left=(gint16)MIN(extents[0], G_MAXINT16);
+		outBorders->right=(gint16)MIN(extents[1], G_MAXINT16);
+		outBorders->top=(gint16)MIN(extents[2], G_MAXINT16);
+		outBorders->bottom=(gint16)MIN(extents[3], G_MAXINT16);
+	}
+
+	/* Release allocated resources */
+	if(data) XFree(data);
+}
+
+/* Set geometry (position and size) of window including its decoration */
+static void _xfdashboard_window_tracker_window_x11_window_tracker_window_set_frame_geometry(XfdashboardWindowTrackerWindow *inWindow,
+																					gint inX,
+																					gint inY,
+																					gint inWidth,
+																					gint inHeight)
+{
+	XfdashboardWindowTrackerWindowX11			*self;
+	XfdashboardWindowTrackerWindowX11Private	*priv;
+	GtkBorder									borders={ 0, };
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WINDOW_X11(inWindow));
+
+	self=XFDASHBOARD_WINDOW_TRACKER_WINDOW_X11(inWindow);
+	priv=self->priv;
+
+	/* A wnck window must be wrapped by this object */
+	if(!priv->window)
+	{
+		XFDASHBOARD_WINDOW_TRACKER_WINDOW_X11_WARN_NO_WINDOW(self);
+		return;
+	}
+
+	/* Wnck already expects the geometry of the window frame but it does not know
+	 * about invisible borders. Place them outside of the requested geometry.
+	 */
+	_xfdashboard_window_tracker_window_x11_get_invisible_borders(self, &borders);
+
+	wnck_window_set_geometry(priv->window,
+								WNCK_WINDOW_GRAVITY_STATIC,
+								WNCK_WINDOW_CHANGE_X | WNCK_WINDOW_CHANGE_Y |
+								WNCK_WINDOW_CHANGE_WIDTH | WNCK_WINDOW_CHANGE_HEIGHT,
+								inX-borders.left,
+								inY-borders.top,
+								inWidth+borders.left+borders.right,
+								inHeight+borders.top+borders.bottom);
+}
+
 /* Move window */
 static void _xfdashboard_window_tracker_window_x11_window_tracker_window_move(XfdashboardWindowTrackerWindow *inWindow,
 																		gint inX,
@@ -1667,6 +1764,7 @@ static void _xfdashboard_window_tracker_window_x11_window_tracker_window_iface_i
 
 	iface->get_geometry=_xfdashboard_window_tracker_window_x11_window_tracker_window_get_geometry;
 	iface->set_geometry=_xfdashboard_window_tracker_window_x11_window_tracker_window_set_geometry;
+	iface->set_frame_geometry=_xfdashboard_window_tracker_window_x11_window_tracker_window_set_frame_geometry;
 	iface->move=_xfdashboard_window_tracker_window_x11_window_tracker_window_move;
 	iface->resize=_xfdashboard_window_tracker_window_x11_window_tracker_window_resize;
 	iface->move_to_workspace=_xfdashboard_window_tracker_window_x11_window_tracker_window_move_to_workspace;

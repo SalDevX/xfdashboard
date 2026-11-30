@@ -143,6 +143,9 @@ struct _XfdashboardWindowTrackerWindowInterface
 							XfdashboardWindowTrackerMonitor *inOldMonitor);
 	void (*geometry_changed)(XfdashboardWindowTrackerWindow *self);
 	void (*closed)(XfdashboardWindowTrackerWindow *self);
+
+	/* Virtual functions added later are placed at end to keep offsets stable */
+	void (*set_frame_geometry)(XfdashboardWindowTrackerWindow *self, gint inX, gint inY, gint inWidth, gint inHeight);
 };
 
 /* Public API */
@@ -187,6 +190,11 @@ void xfdashboard_window_tracker_window_get_geometry(XfdashboardWindowTrackerWind
 															gint *outWidth,
 															gint *outHeight);
 void xfdashboard_window_tracker_window_set_geometry(XfdashboardWindowTrackerWindow *self,
+															gint inX,
+															gint inY,
+															gint inWidth,
+															gint inHeight);
+void xfdashboard_window_tracker_window_set_frame_geometry(XfdashboardWindowTrackerWindow *self,
 															gint inX,
 															gint inY,
 															gint inWidth,

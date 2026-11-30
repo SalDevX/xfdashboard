@@ -704,6 +704,30 @@ void xfdashboard_window_tracker_window_set_geometry(XfdashboardWindowTrackerWind
 	XFDASHBOARD_WINDOWS_TRACKER_WINDOW_WARN_NOT_IMPLEMENTED(self, "set_geometry");
 }
 
+/* Set geometry of window including its decoration */
+void xfdashboard_window_tracker_window_set_frame_geometry(XfdashboardWindowTrackerWindow *self,
+															gint inX,
+															gint inY,
+															gint inWidth,
+															gint inHeight)
+{
+	XfdashboardWindowTrackerWindowInterface		*iface;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WINDOW(self));
+
+	iface=XFDASHBOARD_WINDOW_TRACKER_WINDOW_GET_IFACE(self);
+
+	/* Call virtual function */
+	if(iface->set_frame_geometry)
+	{
+		iface->set_frame_geometry(self, inX, inY, inWidth, inHeight);
+		return;
+	}
+
+	/* If we get here the virtual function was not overridden */
+	XFDASHBOARD_WINDOWS_TRACKER_WINDOW_WARN_NOT_IMPLEMENTED(self, "set_frame_geometry");
+}
+
 /* Move window */
 void xfdashboard_window_tracker_window_move(XfdashboardWindowTrackerWindow *inWindow,
 											gint inX,

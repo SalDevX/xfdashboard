@@ -81,6 +81,7 @@ libxfdashboard/view-manager.c
 libxfdashboard/viewpad.c
 libxfdashboard/view-selector.c
 libxfdashboard/window-content.c
+libxfdashboard/tiling.c
 libxfdashboard/windows-view.c
 libxfdashboard/window-tracker-backend.c
 libxfdashboard/window-tracker.c

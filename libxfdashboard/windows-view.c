@@ -41,11 +41,37 @@
 #include <libxfdashboard/enums.h>
 #include <libxfdashboard/stage-interface.h>
 #include <libxfdashboard/live-workspace.h>
+#include <libxfdashboard/tiling.h>
 #include <libxfdashboard/debug.h>
 
 
 /* Time in microseconds to confirm closing all windows by repeating the action */
 #define CLOSE_ALL_CONFIRM_TIMEOUT	(3*G_USEC_PER_SEC)
+
+/* Tiling */
+#define TILING_GAP					8
+#define TILING_LAYOUT_DATA			"xfdashboard-tiling-next-layout"	/* At workspace */
+#define TILING_RESTORE_DATA			"xfdashboard-tiling-restore"		/* At window */
+#define TILING_PENDING_DATA			"xfdashboard-tiling-pending"		/* At window */
+#define TILING_PENDING_INTERVAL		100		/* Interval in milliseconds */
+#define TILING_PENDING_MAX_TRIES	10
+
+typedef struct _XfdashboardWindowsViewTilingRestore		XfdashboardWindowsViewTilingRestore;
+struct _XfdashboardWindowsViewTilingRestore
+{
+	gint								x, y, width, height;
+	gboolean							isMaximized;
+	gboolean							hasGeometry;
+};
+
+typedef struct _XfdashboardWindowsViewTilingPending		XfdashboardWindowsViewTilingPending;
+struct _XfdashboardWindowsViewTilingPending
+{
+	XfdashboardWindowTrackerWindow		*window;	/* Not referenced as it owns this data */
+	GdkRectangle						area;
+	guint								tries;
+	guint								sourceID;
+};
 
 /* Define this class in GObject system */
 static void _xfdashboard_windows_view_focusable_iface_init(XfdashboardFocusableInterface *iface);
@@ -122,6 +148,8 @@ enum
 	ACTION_WINDOW_MOVE_TO_NEXT_WORKSPACE,
 	ACTION_WINDOW_TOGGLE_MINIMIZE,
 	ACTION_WINDOWS_CLOSE_ALL,
+	ACTION_WINDOWS_TILE_NEXT,
+	ACTION_WINDOWS_TILE_RESTORE,
 
 	SIGNAL_LAST
 };
@@ -1414,6 +1442,320 @@ static gboolean _xfdashboard_windows_view_windows_close_all(XfdashboardWindowsVi
 	return(CLUTTER_EVENT_STOP);
 }
 
+/* Get area of monitor which is not covered by panels or docks */
+static gboolean _xfdashboard_windows_view_get_workarea(XfdashboardWindowTrackerMonitor *inMonitor,
+														GdkRectangle *outArea)
+{
+	GdkMonitor								*monitor;
+	gint									x, y, width, height;
+	gint									scale;
+
+	xfdashboard_window_tracker_monitor_get_geometry(inMonitor, &x, &y, &width, &height);
+
+	/* GDK uses scaled coordinates but windows are placed in real pixels. On X11
+	 * the scale factor is the same for all monitors.
+	 */
+	monitor=gdk_display_get_monitor(gdk_display_get_default(), 0);
+	if(!monitor) return(FALSE);
+	scale=gdk_monitor_get_scale_factor(monitor);
+
+	monitor=gdk_display_get_monitor_at_point(gdk_display_get_default(),
+												(x+width/2)/scale,
+												(y+height/2)/scale);
+	if(!monitor) return(FALSE);
+
+	gdk_monitor_get_workarea(monitor, outArea);
+	outArea->x*=scale;
+	outArea->y*=scale;
+	outArea->width*=scale;
+	outArea->height*=scale;
+
+	return(TRUE);
+}
+
+/* Check if window can be tiled at monitor */
+static gboolean _xfdashboard_windows_view_can_tile_window(XfdashboardWindowsView *self,
+															XfdashboardWindowTrackerWindow *inWindow,
+															XfdashboardWindowTrackerMonitor *inMonitor)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	XfdashboardWindowTrackerWindowState		state;
+
+	priv=self->priv;
+	state=xfdashboard_window_tracker_window_get_state(inWindow);
+
+	/* Leave hidden, fullscreen and pinned windows as well as dialogs alone */
+	if(state & (XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_HIDDEN |
+				XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MINIMIZED |
+				XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_FULLSCREEN |
+				XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_PINNED))
+	{
+		return(FALSE);
+	}
+
+	if(xfdashboard_window_tracker_window_get_parent(inWindow)) return(FALSE);
+
+	/* The view may show windows of other workspaces or monitors */
+	if(!xfdashboard_window_tracker_window_is_on_workspace(inWindow, priv->workspace)) return(FALSE);
+
+	if(xfdashboard_window_tracker_supports_multiple_monitors(priv->windowTracker) &&
+		!xfdashboard_window_tracker_window_is_on_monitor(inWindow, inMonitor))
+	{
+		return(FALSE);
+	}
+
+	return(TRUE);
+}
+
+/* Free data of window waiting to be tiled and stop waiting */
+static void _xfdashboard_windows_view_tiling_pending_free(gpointer inData)
+{
+	XfdashboardWindowsViewTilingPending		*pending=(XfdashboardWindowsViewTilingPending*)inData;
+
+	if(pending->sourceID) g_source_remove(pending->sourceID);
+	g_free(pending);
+}
+
+/* Tile window as soon as it is not maximized anymore */
+static gboolean _xfdashboard_windows_view_on_tiling_pending(gpointer inUserData)
+{
+	XfdashboardWindowsViewTilingPending		*pending=(XfdashboardWindowsViewTilingPending*)inUserData;
+	XfdashboardWindowsViewTilingRestore		*restore;
+	XfdashboardWindowTrackerWindow			*window=pending->window;
+
+	if(xfdashboard_window_tracker_window_get_state(window) & XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MAXIMIZED)
+	{
+		/* Window manager has not handled the request yet so keep on waiting */
+		pending->tries++;
+		if(pending->tries<TILING_PENDING_MAX_TRIES) return(G_SOURCE_CONTINUE);
+	}
+		else
+		{
+			/* Window has its normal geometry now, so remember it for restore */
+			restore=g_object_get_data(G_OBJECT(window), TILING_RESTORE_DATA);
+			if(restore && !restore->hasGeometry)
+			{
+				xfdashboard_window_tracker_window_get_geometry(window,
+																&restore->x,
+																&restore->y,
+																&restore->width,
+																&restore->height);
+				restore->hasGeometry=TRUE;
+			}
+
+			xfdashboard_window_tracker_window_set_frame_geometry(window,
+																	pending->area.x,
+																	pending->area.y,
+																	pending->area.width,
+																	pending->area.height);
+		}
+
+	/* This source is removed by its return value, so only release data */
+	pending->sourceID=0;
+	g_object_set_data(G_OBJECT(window), TILING_PENDING_DATA, NULL);
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Action signal to arrange windows with next tiling layout was emitted */
+static gboolean _xfdashboard_windows_view_windows_tile_next(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	XfdashboardWindowTrackerMonitor			*monitor;
+	XfdashboardWindowTrackerWindow			*window;
+	XfdashboardWindowTrackerWindowState		state;
+	XfdashboardTiling						layout;
+	ClutterActor							*child;
+	ClutterActorIter						iter;
+	GdkRectangle							workarea;
+	GdkRectangle							*areas;
+	GPtrArray								*windows;
+	guint									i;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	if(!priv->workspace) return(CLUTTER_EVENT_STOP);
+
+	monitor=priv->currentMonitor;
+	if(!monitor) monitor=xfdashboard_window_tracker_get_primary_monitor(priv->windowTracker);
+	if(!monitor || !_xfdashboard_windows_view_get_workarea(monitor, &workarea)) return(CLUTTER_EVENT_STOP);
+
+	/* Collect windows to tile. The selected window is always the first one
+	 * as it gets the largest area at some layouts.
+	 */
+	windows=g_ptr_array_new();
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!XFDASHBOARD_IS_LIVE_WINDOW(child)) continue;
+
+		window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(child));
+		if(!window || !_xfdashboard_windows_view_can_tile_window(self, window, monitor)) continue;
+
+		if((gpointer)child==priv->selectedItem) g_ptr_array_insert(windows, 0, window);
+			else g_ptr_array_add(windows, window);
+	}
+
+	if(windows->len==0)
+	{
+		g_ptr_array_unref(windows);
+		return(CLUTTER_EVENT_STOP);
+	}
+
+	/* Each workspace remembers its own layout */
+	layout=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(priv->workspace), TILING_LAYOUT_DATA));
+	g_object_set_data(G_OBJECT(priv->workspace),
+						TILING_LAYOUT_DATA,
+						GINT_TO_POINTER((layout+1) % XFDASHBOARD_TILING_LAST));
+
+	areas=g_new0(GdkRectangle, windows->len);
+	if(!_xfdashboard_tiling_calculate(layout, &workarea, TILING_GAP, windows->len, areas))
+	{
+		xfdashboard_notify(CLUTTER_ACTOR(self),
+							"dialog-warning",
+							_("Too many windows for layout '%s'"),
+							_xfdashboard_tiling_get_name(layout));
+		g_free(areas);
+		g_ptr_array_unref(windows);
+		return(CLUTTER_EVENT_STOP);
+	}
+
+	for(i=0; i<windows->len; i++)
+	{
+		window=XFDASHBOARD_WINDOW_TRACKER_WINDOW(g_ptr_array_index(windows, i));
+		state=xfdashboard_window_tracker_window_get_state(window);
+
+		/* Remember geometry before window was tiled the first time */
+		if(!g_object_get_data(G_OBJECT(window), TILING_RESTORE_DATA))
+		{
+			XfdashboardWindowsViewTilingRestore	*restore;
+
+			restore=g_new0(XfdashboardWindowsViewTilingRestore, 1);
+			restore->isMaximized=!!(state & XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MAXIMIZED);
+
+			/* The normal geometry of a maximized window is not known yet */
+			if(!restore->isMaximized)
+			{
+				xfdashboard_window_tracker_window_get_geometry(window,
+																&restore->x,
+																&restore->y,
+																&restore->width,
+																&restore->height);
+				restore->hasGeometry=TRUE;
+			}
+			g_object_set_data_full(G_OBJECT(window), TILING_RESTORE_DATA, restore, g_free);
+		}
+
+		/* Stop waiting to tile this window with a previous layout */
+		g_object_set_data(G_OBJECT(window), TILING_PENDING_DATA, NULL);
+
+		/* Maximized windows cannot be resized. The size of the window frame also
+		 * differs when it is maximized, so wait until it is not anymore.
+		 */
+		if(state & XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MAXIMIZED)
+		{
+			XfdashboardWindowsViewTilingPending	*pending;
+
+			pending=g_new0(XfdashboardWindowsViewTilingPending, 1);
+			pending->window=window;
+			pending->area=areas[i];
+			pending->sourceID=g_timeout_add(TILING_PENDING_INTERVAL,
+											_xfdashboard_windows_view_on_tiling_pending,
+											pending);
+			g_object_set_data_full(G_OBJECT(window),
+									TILING_PENDING_DATA,
+									pending,
+									_xfdashboard_windows_view_tiling_pending_free);
+
+			xfdashboard_window_tracker_window_set_state(window,
+														state & ~XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MAXIMIZED);
+			continue;
+		}
+
+		xfdashboard_window_tracker_window_set_frame_geometry(window,
+																areas[i].x,
+																areas[i].y,
+																areas[i].width,
+																areas[i].height);
+	}
+
+	xfdashboard_notify(CLUTTER_ACTOR(self),
+						"view-grid-symbolic",
+						_("Layout: %s"),
+						_xfdashboard_tiling_get_name(layout));
+
+	g_free(areas);
+	g_ptr_array_unref(windows);
+
+	return(CLUTTER_EVENT_STOP);
+}
+
+/* Action signal to restore windows to their geometry before tiling was emitted */
+static gboolean _xfdashboard_windows_view_windows_tile_restore(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	XfdashboardWindowsViewTilingRestore		*restore;
+	XfdashboardWindowTrackerWindow			*window;
+	ClutterActor							*child;
+	ClutterActorIter						iter;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!XFDASHBOARD_IS_LIVE_WINDOW(child)) continue;
+
+		window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(child));
+		if(!window) continue;
+
+		/* Stop waiting to tile this window */
+		g_object_set_data(G_OBJECT(window), TILING_PENDING_DATA, NULL);
+
+		restore=g_object_get_data(G_OBJECT(window), TILING_RESTORE_DATA);
+		if(!restore) continue;
+
+		/* Also restore normal geometry of maximized windows, so they get it back
+		 * when they are unmaximized later.
+		 */
+		if(restore->hasGeometry)
+		{
+			xfdashboard_window_tracker_window_set_geometry(window,
+															restore->x,
+															restore->y,
+															restore->width,
+															restore->height);
+		}
+
+		if(restore->isMaximized)
+		{
+			xfdashboard_window_tracker_window_set_state(window,
+														xfdashboard_window_tracker_window_get_state(window) |
+														XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MAXIMIZED);
+		}
+
+		/* This also releases the remembered geometry */
+		g_object_set_data(G_OBJECT(window), TILING_RESTORE_DATA, NULL);
+	}
+
+	/* Begin with first layout again */
+	if(priv->workspace) g_object_set_data(G_OBJECT(priv->workspace), TILING_LAYOUT_DATA, NULL);
+
+	return(CLUTTER_EVENT_STOP);
+}
+
 /* Action signal to show window numbers was emitted */
 static gboolean _xfdashboard_windows_view_windows_show_numbers(XfdashboardWindowsView *self,
 																XfdashboardFocusable *inSource,
@@ -2225,6 +2567,8 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	klass->window_move_to_next_workspace=_xfdashboard_windows_view_window_move_to_next_workspace;
 	klass->window_toggle_minimize=_xfdashboard_windows_view_window_toggle_minimize;
 	klass->windows_close_all=_xfdashboard_windows_view_windows_close_all;
+	klass->windows_tile_next=_xfdashboard_windows_view_windows_tile_next;
+	klass->windows_tile_restore=_xfdashboard_windows_view_windows_tile_restore;
 
 	/* Define properties */
 	XfdashboardWindowsViewProperties[PROP_WORKSPACE]=
@@ -2508,6 +2852,34 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 						G_TYPE_FROM_CLASS(klass),
 						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
 						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, windows_close_all),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOWS_TILE_NEXT]=
+		g_signal_new("windows-tile-next",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, windows_tile_next),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOWS_TILE_RESTORE]=
+		g_signal_new("windows-tile-restore",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, windows_tile_restore),
 						g_signal_accumulator_true_handled,
 						NULL,
 						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,

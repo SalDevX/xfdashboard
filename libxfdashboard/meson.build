@@ -152,6 +152,8 @@ libxfdashboard_sources = [
   'theme-css.c',
   'theme-effects.c',
   'theme-layout.c',
+  'tiling.c',
+  'tiling.h',
   'toggle-button.c',
   'tooltip-action.c',
   'transition-group.c',
