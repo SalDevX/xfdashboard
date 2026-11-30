@@ -44,6 +44,9 @@
 #include <libxfdashboard/debug.h>
 
 
+/* Time in microseconds to confirm closing all windows by repeating the action */
+#define CLOSE_ALL_CONFIRM_TIMEOUT	(3*G_USEC_PER_SEC)
+
 /* Define this class in GObject system */
 static void _xfdashboard_windows_view_focusable_iface_init(XfdashboardFocusableInterface *iface);
 
@@ -71,6 +74,9 @@ struct _XfdashboardWindowsViewPrivate
 	XfdashboardStageInterface			*currentStage;
 	XfdashboardWindowTrackerMonitor		*currentMonitor;
 	guint								currentStageMonitorBindingID;
+
+	GList								*closeAllWindows;	/* Windows to close when confirmed */
+	gint64								closeAllTime;
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWindowsView,
@@ -115,6 +121,7 @@ enum
 	ACTION_WINDOW_MOVE_TO_PREVIOUS_WORKSPACE,
 	ACTION_WINDOW_MOVE_TO_NEXT_WORKSPACE,
 	ACTION_WINDOW_TOGGLE_MINIMIZE,
+	ACTION_WINDOWS_CLOSE_ALL,
 
 	SIGNAL_LAST
 };
@@ -1327,6 +1334,86 @@ static gboolean _xfdashboard_windows_view_window_toggle_minimize(XfdashboardWind
 	return(CLUTTER_EVENT_STOP);
 }
 
+/* Action signal to close all windows shown in this view was emitted */
+static gboolean _xfdashboard_windows_view_windows_close_all(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	ClutterActor							*child;
+	ClutterActorIter						iter;
+	XfdashboardWindowTrackerWindow			*window;
+	GList									*windows;
+	GList									*entry;
+	gboolean								isConfirmed;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	/* Collect windows first because closing them modifies the list of actors */
+	windows=NULL;
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!XFDASHBOARD_IS_LIVE_WINDOW(child) || !clutter_actor_is_visible(child)) continue;
+
+		window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(child));
+		if(window &&
+			(xfdashboard_window_tracker_window_get_actions(window) & XFDASHBOARD_WINDOW_TRACKER_WINDOW_ACTION_CLOSE))
+		{
+			windows=g_list_prepend(windows, g_object_ref(window));
+		}
+	}
+
+	/* The action must be repeated in time to confirm it. Also ask again if any
+	 * window was added or removed, so only windows the user was asked for are
+	 * closed.
+	 */
+	isConfirmed=(windows &&
+					priv->closeAllWindows &&
+					(g_get_monotonic_time()-priv->closeAllTime)<=CLOSE_ALL_CONFIRM_TIMEOUT &&
+					g_list_length(windows)==g_list_length(priv->closeAllWindows));
+	for(entry=windows; isConfirmed && entry; entry=g_list_next(entry))
+	{
+		if(!g_list_find(priv->closeAllWindows, entry->data)) isConfirmed=FALSE;
+	}
+
+	g_list_free_full(priv->closeAllWindows, g_object_unref);
+	priv->closeAllWindows=NULL;
+
+	if(!isConfirmed)
+	{
+		if(windows)
+		{
+			xfdashboard_notify(CLUTTER_ACTOR(self),
+								"dialog-warning",
+								_("Repeat shortcut to close all windows in view (%u)"),
+								g_list_length(windows));
+		}
+
+		/* Take over list of windows to check it when action is repeated */
+		priv->closeAllWindows=windows;
+		priv->closeAllTime=g_get_monotonic_time();
+
+		return(CLUTTER_EVENT_STOP);
+	}
+
+	/* Politely request each window to close. Applications may still ask
+	 * the user, e.g. because of unsaved changes.
+	 */
+	for(entry=windows; entry; entry=g_list_next(entry))
+	{
+		xfdashboard_window_tracker_window_close(XFDASHBOARD_WINDOW_TRACKER_WINDOW(entry->data));
+	}
+
+	g_list_free_full(windows, g_object_unref);
+
+	return(CLUTTER_EVENT_STOP);
+}
+
 /* Action signal to show window numbers was emitted */
 static gboolean _xfdashboard_windows_view_windows_show_numbers(XfdashboardWindowsView *self,
 																XfdashboardFocusable *inSource,
@@ -1956,6 +2043,12 @@ static void _xfdashboard_windows_view_dispose(GObject *inObject)
 	XfdashboardWindowsViewPrivate	*priv=XFDASHBOARD_WINDOWS_VIEW(self)->priv;
 
 	/* Release allocated resources */
+	if(priv->closeAllWindows)
+	{
+		g_list_free_full(priv->closeAllWindows, g_object_unref);
+		priv->closeAllWindows=NULL;
+	}
+
 	if(priv->selectedItem)
 	{
 		g_object_remove_weak_pointer(G_OBJECT(priv->selectedItem), &priv->selectedItem);
@@ -2131,6 +2224,7 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	klass->window_move_to_previous_workspace=_xfdashboard_windows_view_window_move_to_previous_workspace;
 	klass->window_move_to_next_workspace=_xfdashboard_windows_view_window_move_to_next_workspace;
 	klass->window_toggle_minimize=_xfdashboard_windows_view_window_toggle_minimize;
+	klass->windows_close_all=_xfdashboard_windows_view_windows_close_all;
 
 	/* Define properties */
 	XfdashboardWindowsViewProperties[PROP_WORKSPACE]=
@@ -2408,6 +2502,20 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 						XFDASHBOARD_TYPE_FOCUSABLE,
 						G_TYPE_STRING,
 						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOWS_CLOSE_ALL]=
+		g_signal_new("windows-close-all",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, windows_close_all),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
 }
 
 /* Object initialization
@@ -2437,6 +2545,8 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	priv->currentStage=NULL;
 	priv->currentMonitor=NULL;
 	priv->currentStageMonitorBindingID=0;
+	priv->closeAllWindows=NULL;
+	priv->closeAllTime=0;
 
 	/* Set up view */
 	xfdashboard_view_set_name(XFDASHBOARD_VIEW(self), _("Windows"));

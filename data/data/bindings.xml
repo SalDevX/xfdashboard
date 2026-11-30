@@ -62,6 +62,7 @@
 	<key code="<Ctrl>-<Shift>-Left" source="XfdashboardWindowsView" when="released">window-move-to-previous-workspace</key>
 	<key code="<Ctrl>-<Shift>-Right" source="XfdashboardWindowsView" when="released">window-move-to-next-workspace</key>
 	<key code="<Ctrl>-m" source="XfdashboardWindowsView" when="released">window-toggle-minimize</key>
+	<key code="<Ctrl>-<Shift>-Delete" source="XfdashboardWindowsView" when="released">windows-close-all</key>
 
 	<!-- Applications view -->
 	<key code="<Ctrl>-plus" source="XfdashboardApplicationsView" target="XfdashboardQuicklaunch" when="released">selection-add-favourite</key>

@@ -128,6 +128,10 @@ struct _XfdashboardWindowsViewClass
 								XfdashboardFocusable *inSource,
 								const gchar *inAction,
 								ClutterEvent *inEvent);
+	gboolean (*windows_close_all)(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent);
 };
 
 /* Public API */
