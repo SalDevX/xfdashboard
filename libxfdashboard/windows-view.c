@@ -112,6 +112,8 @@ enum
 	ACTION_WINDOWS_ACTIVATE_WINDOW_EIGHT,
 	ACTION_WINDOWS_ACTIVATE_WINDOW_NINE,
 	ACTION_WINDOWS_ACTIVATE_WINDOW_TEN,
+	ACTION_WINDOW_MOVE_TO_PREVIOUS_WORKSPACE,
+	ACTION_WINDOW_MOVE_TO_NEXT_WORKSPACE,
 
 	SIGNAL_LAST
 };
@@ -1229,6 +1231,71 @@ static gboolean _xfdashboard_windows_view_window_close(XfdashboardWindowsView *s
 	return(CLUTTER_EVENT_STOP);
 }
 
+/* Move currently selected window to workspace relative to its current one */
+static gboolean _xfdashboard_windows_view_move_selected_to_workspace(XfdashboardWindowsView *self,
+																		gint inOffset)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	XfdashboardWindowTrackerWindow			*window;
+	XfdashboardWindowTrackerWorkspace		*workspace;
+	gint									target;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	/* Check if a window is currently selected */
+	if(!priv->selectedItem) return(CLUTTER_EVENT_STOP);
+
+	window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(priv->selectedItem));
+	if(!window) return(CLUTTER_EVENT_STOP);
+
+	/* Pinned windows are on all workspaces and cannot be moved to a single one */
+	if(xfdashboard_window_tracker_window_get_state(window) & XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_PINNED)
+	{
+		return(CLUTTER_EVENT_STOP);
+	}
+
+	workspace=xfdashboard_window_tracker_window_get_workspace(window);
+	if(!workspace) return(CLUTTER_EVENT_STOP);
+
+	/* Do not wrap around at first or last workspace */
+	target=xfdashboard_window_tracker_workspace_get_number(workspace)+inOffset;
+	if(target<0 ||
+		target>=xfdashboard_window_tracker_get_workspaces_count(priv->windowTracker))
+	{
+		return(CLUTTER_EVENT_STOP);
+	}
+
+	workspace=xfdashboard_window_tracker_get_workspace_by_number(priv->windowTracker, target);
+	if(workspace) xfdashboard_window_tracker_window_move_to_workspace(window, workspace);
+
+	return(CLUTTER_EVENT_STOP);
+}
+
+/* Action signals to move selected window to previous or next workspace were emitted */
+static gboolean _xfdashboard_windows_view_window_move_to_previous_workspace(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	return(_xfdashboard_windows_view_move_selected_to_workspace(self, -1));
+}
+
+static gboolean _xfdashboard_windows_view_window_move_to_next_workspace(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	return(_xfdashboard_windows_view_move_selected_to_workspace(self, 1));
+}
+
 /* Action signal to show window numbers was emitted */
 static gboolean _xfdashboard_windows_view_windows_show_numbers(XfdashboardWindowsView *self,
 																XfdashboardFocusable *inSource,
@@ -2030,6 +2097,8 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	klass->windows_activate_window_eight=_xfdashboard_windows_view_windows_activate_window_eight;
 	klass->windows_activate_window_nine=_xfdashboard_windows_view_windows_activate_window_nine;
 	klass->windows_activate_window_ten=_xfdashboard_windows_view_windows_activate_window_ten;
+	klass->window_move_to_previous_workspace=_xfdashboard_windows_view_window_move_to_previous_workspace;
+	klass->window_move_to_next_workspace=_xfdashboard_windows_view_window_move_to_next_workspace;
 
 	/* Define properties */
 	XfdashboardWindowsViewProperties[PROP_WORKSPACE]=
@@ -2257,6 +2326,34 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 						G_TYPE_FROM_CLASS(klass),
 						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
 						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, windows_activate_window_ten),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOW_MOVE_TO_PREVIOUS_WORKSPACE]=
+		g_signal_new("window-move-to-previous-workspace",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, window_move_to_previous_workspace),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOW_MOVE_TO_NEXT_WORKSPACE]=
+		g_signal_new("window-move-to-next-workspace",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, window_move_to_next_workspace),
 						g_signal_accumulator_true_handled,
 						NULL,
 						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,

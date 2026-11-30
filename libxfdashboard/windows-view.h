@@ -116,7 +116,14 @@ struct _XfdashboardWindowsViewClass
 												XfdashboardFocusable *inSource,
 												const gchar *inAction,
 												ClutterEvent *inEvent);
-
+	gboolean (*window_move_to_previous_workspace)(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent);
+	gboolean (*window_move_to_next_workspace)(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent);
 };
 
 /* Public API */

@@ -67,6 +67,28 @@ static GParamSpec* XfdashboardBindingProperties[PROP_LAST]={ 0, };
 /* IMPLEMENTATION: Private variables and methods */
 
 
+/* Check if key value is an arrow key */
+static gboolean _xfdashboard_binding_is_arrow_key(guint inKey)
+{
+	switch(inKey)
+	{
+		case CLUTTER_KEY_Left:
+		case CLUTTER_KEY_Right:
+		case CLUTTER_KEY_Up:
+		case CLUTTER_KEY_Down:
+		case CLUTTER_KEY_KP_Left:
+		case CLUTTER_KEY_KP_Right:
+		case CLUTTER_KEY_KP_Up:
+		case CLUTTER_KEY_KP_Down:
+			return(TRUE);
+
+		default:
+			break;
+	}
+
+	return(FALSE);
+}
+
 /* IMPLEMENTATION: GObject */
 
 /* Dispose this object */
@@ -312,13 +334,15 @@ XfdashboardBinding* xfdashboard_binding_new_for_event(const ClutterEvent *inEven
 			 * value is the release of a single key which is a modifier. In this case do not
 			 * set the modifier state in this binding which is created for this event.
 			 * This means: Only set modifier state in this binding if key valule, modifier state
-			 * and a unicode value is set.
+			 * and a unicode value is set. Arrow keys have no unicode value but are not
+			 * modifiers so always set modifier state for them.
 			 */
 			xfdashboard_binding_set_event_type(binding, eventType);
 			xfdashboard_binding_set_key(binding, ((ClutterKeyEvent*)inEvent)->keyval);
 			if(((ClutterKeyEvent*)inEvent)->keyval &&
 				((ClutterKeyEvent*)inEvent)->modifier_state &&
-				((ClutterKeyEvent*)inEvent)->unicode_value)
+				(((ClutterKeyEvent*)inEvent)->unicode_value ||
+					_xfdashboard_binding_is_arrow_key(((ClutterKeyEvent*)inEvent)->keyval)))
 			{
 				xfdashboard_binding_set_modifiers(binding, ((ClutterKeyEvent*)inEvent)->modifier_state);
 			}
