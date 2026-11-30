@@ -1588,9 +1588,15 @@ static void xfdashboard_applications_view_init(XfdashboardApplicationsView *self
 	g_signal_connect_swapped(priv->apps, "filter-changed", G_CALLBACK(_xfdashboard_applications_view_on_filter_changed), self);
 	g_signal_connect_swapped(priv->apps, "loaded", G_CALLBACK(_xfdashboard_applications_view_on_model_loaded), self);
 
-	/* Connect signal to core */
+	/* Connect signal to core. The core outlives this view, e.g. when the theme
+	 * is changed, so the handler must be disconnected when view is destroyed.
+	 */
 	core=xfdashboard_core_get_default();
-	g_signal_connect_swapped(core, "resume", G_CALLBACK(_xfdashboard_applications_view_on_application_resume), self);
+	g_signal_connect_object(core,
+							"resume",
+							G_CALLBACK(_xfdashboard_applications_view_on_application_resume),
+							self,
+							G_CONNECT_SWAPPED);
 
 	/* Bind to settings to react on changes */
 	settings=xfdashboard_core_get_settings(NULL);
