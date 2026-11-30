@@ -892,12 +892,12 @@ static void _xfdashboard_window_content_x11_suspend(XfdashboardWindowContentX11 
 		}
 #endif
 
-		/* Release pixmap */
-		if(priv->pixmap!=None)
-		{
-			XFreePixmap(display, priv->pixmap);
-			priv->pixmap=None;
-		}
+		/* Do not release pixmap here. The texture is kept to draw the last known
+		 * image of window and it may still have to be updated from this pixmap
+		 * at next paint. If the pixmap was freed, Mesa's software renderer would
+		 * get a size of 0x0 for it and would be stuck in a nearly endless loop.
+		 * The pixmap is released when its texture is replaced or released.
+		 */
 
 		/* Window is suspended now */
 		if(priv->isSuspended!=TRUE)
@@ -936,10 +936,12 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 	GError									*error;
 	gint									trapError;
 	CoglTexture								*windowTexture;
+	Pixmap									windowPixmap;
 	gboolean								doContinueSource;
 
 	error=NULL;
 	windowTexture=NULL;
+	windowPixmap=None;
 
 	/* Get window content object from first entry in queue and remove it from queue */
 	queueEntry=g_list_first(_xfdashboard_window_content_x11_resume_idle_queue);
@@ -1008,9 +1010,9 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 	{
 #ifdef HAVE_XCOMPOSITE
 		/* Get pixmap to render texture for */
-		priv->pixmap=XCompositeNameWindowPixmap(display, priv->xWindowID);
+		windowPixmap=XCompositeNameWindowPixmap(display, priv->xWindowID);
 		XSync(display, False);
-		if(priv->pixmap==None)
+		if(windowPixmap==None)
 		{
 			g_warning("Could not get pixmap for window '%s", xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
 
@@ -1027,7 +1029,7 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 
 		/* Create cogl X11 texture for live updates */
 		context=clutter_backend_get_cogl_context(clutter_get_default_backend());
-		windowTexture=COGL_TEXTURE(cogl_texture_pixmap_x11_new(context, priv->pixmap, FALSE, &error));
+		windowTexture=COGL_TEXTURE(cogl_texture_pixmap_x11_new(context, windowPixmap, FALSE, &error));
 		if(!windowTexture || error)
 		{
 			/* Creating texture may fail if window is _NOT_ on active workspace
@@ -1049,6 +1051,10 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 				windowTexture=NULL;
 			}
 
+			/* Release new pixmap but keep the one used by current texture */
+			XFreePixmap(display, windowPixmap);
+			windowPixmap=None;
+
 			/* Set flag to suspend window content after resuming because of error */
 			priv->suspendAfterResumeOnIdle=TRUE;
 
@@ -1059,7 +1065,7 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 #ifdef HAVE_XDAMAGE
 		if(_xfdashboard_window_content_x11_have_damage_extension)
 		{
-			priv->damage=XDamageCreate(display, priv->pixmap, XDamageReportBoundingBox);
+			priv->damage=XDamageCreate(display, windowPixmap, XDamageReportBoundingBox);
 			XSync(display, False);
 			if(priv->damage==None)
 			{
@@ -1074,6 +1080,10 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 			cogl_object_unref(priv->texture);
 			priv->texture=windowTexture;
 		}
+
+		/* Release old pixmap now as the texture using it was released */
+		if(priv->pixmap!=None) XFreePixmap(display, priv->pixmap);
+		priv->pixmap=windowPixmap;
 
 		/* Set damage to new window texture */
 #ifdef HAVE_XDAMAGE
@@ -1140,6 +1150,7 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 	GError									*error;
 	gint									trapError;
 	CoglTexture								*windowTexture;
+	Pixmap									windowPixmap;
 
 	g_return_if_fail(XFDASHBOARD_IS_WINDOW_CONTENT_X11(self));
 	g_return_if_fail(self->priv->window);
@@ -1147,6 +1158,7 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 	priv=self->priv;
 	error=NULL;
 	windowTexture=NULL;
+	windowPixmap=None;
 
 	/* Check if to use new experimental code to resume window content
 	 * in an idle source.
@@ -1175,9 +1187,9 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 	{
 #ifdef HAVE_XCOMPOSITE
 		/* Get pixmap to render texture for */
-		priv->pixmap=XCompositeNameWindowPixmap(display, priv->xWindowID);
+		windowPixmap=XCompositeNameWindowPixmap(display, priv->xWindowID);
 		XSync(display, False);
-		if(priv->pixmap==None)
+		if(windowPixmap==None)
 		{
 			g_warning("Could not get pixmap for window '%s", xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
 			_xfdashboard_window_content_x11_suspend(self);
@@ -1192,7 +1204,7 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 
 		/* Create cogl X11 texture for live updates */
 		context=clutter_backend_get_cogl_context(clutter_get_default_backend());
-		windowTexture=COGL_TEXTURE(cogl_texture_pixmap_x11_new(context, priv->pixmap, FALSE, &error));
+		windowTexture=COGL_TEXTURE(cogl_texture_pixmap_x11_new(context, windowPixmap, FALSE, &error));
 		if(!windowTexture || error)
 		{
 			/* Creating texture may fail if window is _NOT_ on active workspace
@@ -1214,6 +1226,10 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 				windowTexture=NULL;
 			}
 
+			/* Release new pixmap but keep the one used by current texture */
+			XFreePixmap(display, windowPixmap);
+			windowPixmap=None;
+
 			_xfdashboard_window_content_x11_suspend(self);
 
 			break;
@@ -1223,7 +1239,7 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 #ifdef HAVE_XDAMAGE
 		if(_xfdashboard_window_content_x11_have_damage_extension)
 		{
-			priv->damage=XDamageCreate(display, priv->pixmap, XDamageReportBoundingBox);
+			priv->damage=XDamageCreate(display, windowPixmap, XDamageReportBoundingBox);
 			XSync(display, False);
 			if(priv->damage==None)
 			{
@@ -1238,6 +1254,10 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 			cogl_object_unref(priv->texture);
 			priv->texture=windowTexture;
 		}
+
+		/* Release old pixmap now as the texture using it was released */
+		if(priv->pixmap!=None) XFreePixmap(display, priv->pixmap);
+		priv->pixmap=windowPixmap;
 
 		/* Set damage to new window texture */
 #ifdef HAVE_XDAMAGE
