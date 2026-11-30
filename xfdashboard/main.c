@@ -43,6 +43,7 @@
 
 /* IMPLEMENTATION: Private variables and methods */
 #define DEFAULT_RESTART_WAIT_TIMEOUT		5000	/* Timeout in milliseconds */
+#define DEFAULT_TOGGLE_TIMEOUT		3000	/* Timeout in milliseconds */
 
 typedef struct _RestartData		RestartData;
 struct _RestartData
@@ -189,6 +190,92 @@ static gboolean _restart(XfdashboardApplication *inApplication)
 	return(restartData.appHasQuitted);
 }
 
+/* Try to toggle an already running instance without initializing GTK+ and
+ * Clutter. Initializing them takes most of the time needed by "--toggle" but is
+ * not needed just to forward the command-line to the primary instance.
+ *
+ * Returns TRUE if request was handled and stores the exit code at outStatus.
+ * Returns FALSE if a normal start-up is needed, i.e. no instance is running.
+ */
+static gboolean _toggle_running_instance(int argc, char **argv, gint *outStatus)
+{
+	GDBusConnection		*connection;
+	GVariantBuilder		arguments;
+	GVariant			*result;
+	GError				*error=NULL;
+	gchar				*path;
+	gchar				*iter;
+	gboolean			handled=TRUE;
+
+	/* Only handle a plain toggle request. Anything else needs full parsing. */
+	if(argc!=2 ||
+		(g_strcmp0(argv[1], "-t")!=0 && g_strcmp0(argv[1], "--toggle")!=0))
+	{
+		return(FALSE);
+	}
+
+#ifdef DEBUG
+	/* A forced new instance must never talk to the running one */
+	if(g_getenv("XFDASHBOARD_FORCE_NEW_INSTANCE")) return(FALSE);
+#endif
+
+	connection=g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+	if(!connection) return(FALSE);
+
+	/* Build object path in the same way as GApplication does */
+	path=g_strconcat("/", XFDASHBOARD_APP_ID, NULL);
+	for(iter=path; *iter; iter++)
+	{
+		if(*iter=='.') *iter='/';
+	}
+
+	g_variant_builder_init(&arguments, G_VARIANT_TYPE("aay"));
+	g_variant_builder_add(&arguments, "^ay", argv[0]);
+	g_variant_builder_add(&arguments, "^ay", argv[1]);
+
+	result=g_dbus_connection_call_sync(connection,
+										XFDASHBOARD_APP_ID,
+										path,
+										"org.gtk.Application",
+										"CommandLine",
+										g_variant_new("(oaaya{sv})",
+														"/org/gtk/Application/CommandLine",
+														&arguments,
+														NULL),
+										G_VARIANT_TYPE("(i)"),
+										G_DBUS_CALL_FLAGS_NO_AUTO_START,
+										DEFAULT_TOGGLE_TIMEOUT,
+										NULL,
+										&error);
+	if(result)
+	{
+		g_variant_get(result, "(i)", outStatus);
+		g_variant_unref(result);
+	}
+		else if(g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
+				g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER))
+		{
+			/* No instance is running so a normal start-up is needed */
+			handled=FALSE;
+		}
+		else
+		{
+			/* The running instance may have received the request, e.g. on timeout.
+			 * Do not send it again as this could toggle visibility twice.
+			 */
+			g_dbus_error_strip_remote_error(error);
+			g_printerr("Failed to toggle running instance: %s\n", error->message);
+			*outStatus=XFDASHBOARD_APPLICATION_ERROR_FAILED;
+		}
+
+	/* Release allocated resources */
+	g_clear_error(&error);
+	g_free(path);
+	g_object_unref(connection);
+
+	return(handled);
+}
+
 /* Main entry point */
 int main(int argc, char **argv)
 {
@@ -196,6 +283,9 @@ int main(int argc, char **argv)
 	gint						status;
 	const gchar					*backend;
 	GError						*error=NULL;
+
+	/* Toggle running instance early and fast if possible */
+	if(_toggle_running_instance(argc, argv, &status)) return(status);
 
 	/* Set up localization */
 	xfce_textdomain(GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, "UTF-8");

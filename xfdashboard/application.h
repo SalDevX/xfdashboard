@@ -35,6 +35,9 @@
 
 G_BEGIN_DECLS
 
+/* Application ID which is also the name owned at session bus */
+#define XFDASHBOARD_APP_ID					"de.froevel.nomad.xfdashboard"
+
 /* Public definitions */
 /**
  * XfdashboardApplicationErrorCode:

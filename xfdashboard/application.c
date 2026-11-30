@@ -69,7 +69,6 @@ static GParamSpec* XfdashboardApplicationProperties[PROP_LAST]={ 0, };
 
 
 /* IMPLEMENTATION: Private variables and methods */
-#define XFDASHBOARD_APP_ID					"de.froevel.nomad.xfdashboard"
 
 /* Forward declarations */
 static void _xfdashboard_application_activate(GApplication *inApplication);
