@@ -664,6 +664,15 @@ static void _xfdashboard_stage_on_window_opened(XfdashboardStage *self,
 	priv->stageWindow=inWindow;
 	xfdashboard_window_tracker_window_show_stage(priv->stageWindow);
 
+	/* If application was suspended before this window was known, the window could
+	 * not be hidden at that time. So hide it now after it was set up.
+	 */
+	if(xfdashboard_core_is_suspended(xfdashboard_core_get_default()))
+	{
+		XFDASHBOARD_DEBUG(self, ACTOR, "Hiding stage window as application was suspended before it was opened");
+		xfdashboard_window_tracker_window_hide_stage(priv->stageWindow);
+	}
+
 	/* Disconnect this signal handler as this is a one-time setup of stage window */
 	XFDASHBOARD_DEBUG(self, ACTOR, "Stage window was opened and set up. Removing signal handler");
 	g_signal_handlers_disconnect_by_func(priv->windowTracker, G_CALLBACK(_xfdashboard_stage_on_window_opened), self);
