@@ -124,6 +124,10 @@ struct _XfdashboardWindowsViewClass
 								XfdashboardFocusable *inSource,
 								const gchar *inAction,
 								ClutterEvent *inEvent);
+	gboolean (*window_toggle_minimize)(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent);
 };
 
 /* Public API */

@@ -114,6 +114,7 @@ enum
 	ACTION_WINDOWS_ACTIVATE_WINDOW_TEN,
 	ACTION_WINDOW_MOVE_TO_PREVIOUS_WORKSPACE,
 	ACTION_WINDOW_MOVE_TO_NEXT_WORKSPACE,
+	ACTION_WINDOW_TOGGLE_MINIMIZE,
 
 	SIGNAL_LAST
 };
@@ -1296,6 +1297,36 @@ static gboolean _xfdashboard_windows_view_window_move_to_next_workspace(Xfdashbo
 	return(_xfdashboard_windows_view_move_selected_to_workspace(self, 1));
 }
 
+/* Action signal to minimize or restore currently selected window was emitted */
+static gboolean _xfdashboard_windows_view_window_toggle_minimize(XfdashboardWindowsView *self,
+								XfdashboardFocusable *inSource,
+								const gchar *inAction,
+								ClutterEvent *inEvent)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	XfdashboardWindowTrackerWindow			*window;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(inSource), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	/* Check if a window is currently selected */
+	if(!priv->selectedItem) return(CLUTTER_EVENT_STOP);
+
+	window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(priv->selectedItem));
+	if(!window) return(CLUTTER_EVENT_STOP);
+
+	/* Minimized windows are still shown in this view so allow to restore them */
+	if(xfdashboard_window_tracker_window_get_state(window) & XFDASHBOARD_WINDOW_TRACKER_WINDOW_STATE_MINIMIZED)
+	{
+		xfdashboard_window_tracker_window_show(window);
+	}
+		else xfdashboard_window_tracker_window_hide(window);
+
+	return(CLUTTER_EVENT_STOP);
+}
+
 /* Action signal to show window numbers was emitted */
 static gboolean _xfdashboard_windows_view_windows_show_numbers(XfdashboardWindowsView *self,
 																XfdashboardFocusable *inSource,
@@ -2099,6 +2130,7 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	klass->windows_activate_window_ten=_xfdashboard_windows_view_windows_activate_window_ten;
 	klass->window_move_to_previous_workspace=_xfdashboard_windows_view_window_move_to_previous_workspace;
 	klass->window_move_to_next_workspace=_xfdashboard_windows_view_window_move_to_next_workspace;
+	klass->window_toggle_minimize=_xfdashboard_windows_view_window_toggle_minimize;
 
 	/* Define properties */
 	XfdashboardWindowsViewProperties[PROP_WORKSPACE]=
@@ -2354,6 +2386,20 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 						G_TYPE_FROM_CLASS(klass),
 						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
 						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, window_move_to_next_workspace),
+						g_signal_accumulator_true_handled,
+						NULL,
+						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
+						G_TYPE_BOOLEAN,
+						3,
+						XFDASHBOARD_TYPE_FOCUSABLE,
+						G_TYPE_STRING,
+						CLUTTER_TYPE_EVENT);
+
+	XfdashboardWindowsViewSignals[ACTION_WINDOW_TOGGLE_MINIMIZE]=
+		g_signal_new("window-toggle-minimize",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
+						G_STRUCT_OFFSET(XfdashboardWindowsViewClass, window_toggle_minimize),
 						g_signal_accumulator_true_handled,
 						NULL,
 						_xfdashboard_marshal_BOOLEAN__OBJECT_STRING_BOXED,
