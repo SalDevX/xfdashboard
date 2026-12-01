@@ -29,6 +29,7 @@
 #include <libxfdashboard/enums.h>
 #include <libxfdashboard/window-tracker.h>
 #include <libxfdashboard/live-workspace.h>
+#include <libxfdashboard/button.h>
 #include <libxfdashboard/core.h>
 #include <libxfdashboard/drop-action.h>
 #include <libxfdashboard/windows-view.h>
@@ -53,10 +54,15 @@ struct _XfdashboardWorkspaceSelectorPrivate
 	gfloat								maxFraction;
 	gboolean							usingFraction;
 	gboolean							showCurrentMonitorOnly;
+	gboolean							allowWorkspaceChanges;
 
 	/* Instance related */
 	XfdashboardWindowTracker			*windowTracker;
 	XfdashboardWindowTrackerWorkspace	*activeWorkspace;
+
+	ClutterActor						*addButton;
+	gboolean							addVisible;
+	guint								addTimeoutID;
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWorkspaceSelector,
@@ -80,6 +86,8 @@ enum
 
 	PROP_SHOW_CURRENT_MONITOR_ONLY,
 
+	PROP_ALLOW_WORKSPACE_CHANGES,
+
 	PROP_LAST
 };
 
@@ -90,6 +98,187 @@ static GParamSpec* XfdashboardWorkspaceSelectorProperties[PROP_LAST]={ 0, };
 #define DEFAULT_MAX_FRACTION		0.25f
 #define DEFAULT_USING_FRACTION		TRUE
 #define DEFAULT_ORIENTATION			CLUTTER_ORIENTATION_VERTICAL
+#define DEFAULT_ADD_DELAY			1000
+#define DEFAULT_FADE_DURATION		200
+
+/* Fade button to add a workspace in or out. It can only be clicked if visible. */
+static void _xfdashboard_workspace_selector_set_add_visible(XfdashboardWorkspaceSelector *self, gboolean inVisible)
+{
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+
+	priv=self->priv;
+
+	/* Stop waiting to show button */
+	if(priv->addTimeoutID)
+	{
+		g_source_remove(priv->addTimeoutID);
+		priv->addTimeoutID=0;
+	}
+
+	/* Do nothing if visibility does not change */
+	if(!priv->addButton || priv->addVisible==inVisible) return;
+
+	priv->addVisible=inVisible;
+	clutter_actor_set_reactive(priv->addButton, inVisible);
+
+	clutter_actor_save_easing_state(priv->addButton);
+	clutter_actor_set_easing_duration(priv->addButton, xfdashboard_settings_get_enable_animations(xfdashboard_core_get_settings(NULL)) ? DEFAULT_FADE_DURATION : 0);
+	clutter_actor_set_opacity(priv->addButton, inVisible ? 255 : 0);
+	clutter_actor_restore_easing_state(priv->addButton);
+}
+
+/* Pointer was long enough at the right side of workspaces so show add button */
+static gboolean _xfdashboard_workspace_selector_on_add_timeout(gpointer inUserData)
+{
+	XfdashboardWorkspaceSelector			*self;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(inUserData), G_SOURCE_REMOVE);
+
+	self=XFDASHBOARD_WORKSPACE_SELECTOR(inUserData);
+	self->priv->addTimeoutID=0;
+
+	_xfdashboard_workspace_selector_set_add_visible(self, TRUE);
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Get right edge of last workspace */
+static gfloat _xfdashboard_workspace_selector_get_workspaces_end(XfdashboardWorkspaceSelector *self)
+{
+	ClutterActorIter						iter;
+	ClutterActor							*child;
+	ClutterActorBox							box;
+	gfloat									end;
+
+	end=0.0f;
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!XFDASHBOARD_IS_LIVE_WORKSPACE(child) || !clutter_actor_is_visible(child)) continue;
+
+		clutter_actor_get_allocation_box(child, &box);
+		end=MAX(end, box.x2);
+	}
+
+	return(end);
+}
+
+/* Pointer entered this actor or moved inside */
+static gboolean _xfdashboard_workspace_selector_on_pointer_inside(XfdashboardWorkspaceSelector *self,
+																	ClutterEvent *inEvent,
+																	gpointer inUserData)
+{
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+	gfloat									eventX, eventY;
+	gfloat									x, y;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	/* Adding workspaces is only supported at horizontal orientation */
+	if(!priv->allowWorkspaceChanges ||
+		priv->orientation!=CLUTTER_ORIENTATION_HORIZONTAL)
+	{
+		return(CLUTTER_EVENT_PROPAGATE);
+	}
+
+	/* Check if pointer is at the right side of workspaces */
+	clutter_event_get_coords(inEvent, &eventX, &eventY);
+	if(clutter_actor_transform_stage_point(CLUTTER_ACTOR(self), eventX, eventY, &x, &y) &&
+		x>_xfdashboard_workspace_selector_get_workspaces_end(self))
+	{
+		if(!priv->addVisible && !priv->addTimeoutID)
+		{
+			priv->addTimeoutID=g_timeout_add(DEFAULT_ADD_DELAY, _xfdashboard_workspace_selector_on_add_timeout, self);
+		}
+	}
+		else _xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Pointer left this actor or one of its children */
+static gboolean _xfdashboard_workspace_selector_on_pointer_left(XfdashboardWorkspaceSelector *self,
+																ClutterEvent *inEvent,
+																gpointer inUserData)
+{
+	ClutterActor							*related;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self), CLUTTER_EVENT_PROPAGATE);
+
+	/* Pointer is still inside if it only moved between this actor and its children */
+	related=clutter_event_get_related(inEvent);
+	if(!related || !clutter_actor_contains(CLUTTER_ACTOR(self), related))
+	{
+		_xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Application will be suspended so hide add button */
+static void _xfdashboard_workspace_selector_on_suspend(XfdashboardWorkspaceSelector *self, gpointer inUserData)
+{
+	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
+
+	_xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+}
+
+/* Button to add a workspace was clicked */
+static void _xfdashboard_workspace_selector_on_add_clicked(XfdashboardWorkspaceSelector *self, gpointer inUserData)
+{
+	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
+
+	if(!self->priv->addVisible) return;
+
+	/* Hide button as it will move when workspace was added */
+	_xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+
+	xfdashboard_window_tracker_add_workspace(self->priv->windowTracker);
+}
+
+/* Close button of a live workspace was clicked */
+static void _xfdashboard_workspace_selector_on_workspace_close(XfdashboardWorkspaceSelector *self,
+																gpointer inUserData)
+{
+	XfdashboardWindowTrackerWorkspace		*workspace;
+
+	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
+	g_return_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(inUserData));
+
+	workspace=xfdashboard_live_workspace_get_workspace(XFDASHBOARD_LIVE_WORKSPACE(inUserData));
+	if(workspace) xfdashboard_window_tracker_remove_workspace(self->priv->windowTracker, workspace);
+}
+
+/* Show or hide actors needed to change workspaces */
+static void _xfdashboard_workspace_selector_update_workspace_changes(XfdashboardWorkspaceSelector *self)
+{
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+	ClutterActorIter						iter;
+	ClutterActor							*child;
+
+	priv=self->priv;
+
+	_xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+	if(priv->addButton)
+	{
+		if(priv->allowWorkspaceChanges &&
+			priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL)
+		{
+			clutter_actor_show(priv->addButton);
+		}
+			else clutter_actor_hide(priv->addButton);
+	}
+
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!XFDASHBOARD_IS_LIVE_WORKSPACE(child)) continue;
+
+		xfdashboard_live_workspace_set_allow_close(XFDASHBOARD_LIVE_WORKSPACE(child), priv->allowWorkspaceChanges);
+	}
+}
 
 /* Get maximum (horizontal or vertical) size either by static size or fraction */
 static gfloat _xfdashboard_workspace_selector_get_max_size_internal(XfdashboardWorkspaceSelector *self)
@@ -402,6 +591,11 @@ static void _xfdashboard_workspace_selector_on_workspace_removed(XfdashboardWork
 	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
 	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WORKSPACE(inWorkspace));
 
+	/* Forget active workspace if it is the one removed. It will be set again
+	 * when the new active workspace is known.
+	 */
+	if(self->priv->activeWorkspace==inWorkspace) self->priv->activeWorkspace=NULL;
+
 	/* Iterate through children and find workspace to destroy */
 	liveWorkspace=_xfdashboard_workspace_selector_find_actor_for_workspace(self, inWorkspace);
 	if(liveWorkspace) xfdashboard_actor_destroy(CLUTTER_ACTOR(liveWorkspace));
@@ -443,6 +637,8 @@ static void _xfdashboard_workspace_selector_on_workspace_added(XfdashboardWorksp
 		xfdashboard_live_workspace_set_monitor(XFDASHBOARD_LIVE_WORKSPACE(actor), monitor);
 	}
 	g_signal_connect_swapped(actor, "clicked", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_clicked), self);
+	g_signal_connect_swapped(actor, "close", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_close), self);
+	xfdashboard_live_workspace_set_allow_close(XFDASHBOARD_LIVE_WORKSPACE(actor), priv->allowWorkspaceChanges);
 	clutter_actor_insert_child_at_index(CLUTTER_ACTOR(self), actor, index);
 
 	action=xfdashboard_drop_action_new();
@@ -525,6 +721,8 @@ static gboolean _xfdashboard_workspace_selector_on_scroll_event(ClutterActor *in
 	}
 
 	/* Get next workspace in scroll direction */
+	if(!priv->activeWorkspace) return(CLUTTER_EVENT_STOP);
+
 	currentWorkspace=xfdashboard_window_tracker_workspace_get_number(priv->activeWorkspace);
 	maxWorkspace=xfdashboard_window_tracker_get_workspaces_count(priv->windowTracker);
 
@@ -571,7 +769,7 @@ static void _xfdashboard_workspace_selector_get_preferred_height(ClutterActor *i
 		while(clutter_actor_iter_next(&iter, &child))
 		{
 			/* Only check visible children */
-			if(clutter_actor_is_visible(child)) numberChildren++;
+			if(clutter_actor_is_visible(child) && child!=priv->addButton) numberChildren++;
 		}
 
 		/* All workspace actors should have the same size because they
@@ -585,6 +783,17 @@ static void _xfdashboard_workspace_selector_get_preferred_height(ClutterActor *i
 		{
 			requestChildSize=inForWidth;
 			requestChildSize-=(numberChildren+1)*priv->spacing;
+
+			/* Keep space for add button at both sides as workspaces are centered */
+			if(priv->addButton && clutter_actor_is_visible(priv->addButton))
+			{
+				gfloat						addWidth;
+
+				clutter_actor_get_preferred_width(priv->addButton, -1.0f, NULL, &addWidth);
+				requestChildSize-=2*(addWidth+priv->spacing);
+			}
+			requestChildSize=MAX(0.0f, requestChildSize);
+
 			requestChildSize/=numberChildren;
 		}
 
@@ -592,7 +801,7 @@ static void _xfdashboard_workspace_selector_get_preferred_height(ClutterActor *i
 		while(clutter_actor_iter_next(&iter, &child))
 		{
 			/* Only handle visible children */
-			if(!clutter_actor_is_visible(child)) continue;
+			if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 			/* Get child's size */
 			_xfdashboard_workspace_selector_get_preferred_height_for_child(self,
@@ -629,7 +838,7 @@ static void _xfdashboard_workspace_selector_get_preferred_height(ClutterActor *i
 			while(clutter_actor_iter_next(&iter, &child))
 			{
 				/* Only handle visible children */
-				if(!clutter_actor_is_visible(child)) continue;
+				if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 				/* Get child's size */
 				_xfdashboard_workspace_selector_get_preferred_height_for_child(self,
@@ -689,7 +898,7 @@ static void _xfdashboard_workspace_selector_get_preferred_width(ClutterActor *in
 		while(clutter_actor_iter_next(&iter, &child))
 		{
 			/* Only handle visible children */
-			if(!clutter_actor_is_visible(child)) continue;
+			if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 			/* Get child's size */
 			_xfdashboard_workspace_selector_get_preferred_width_for_child(self,
@@ -725,7 +934,7 @@ static void _xfdashboard_workspace_selector_get_preferred_width(ClutterActor *in
 			while(clutter_actor_iter_next(&iter, &child))
 			{
 				/* Only check visible children */
-				if(clutter_actor_is_visible(child)) numberChildren++;
+				if(clutter_actor_is_visible(child) && child!=priv->addButton) numberChildren++;
 			}
 
 			/* All workspace actors should have the same size because they
@@ -746,7 +955,7 @@ static void _xfdashboard_workspace_selector_get_preferred_width(ClutterActor *in
 			while(clutter_actor_iter_next(&iter, &child))
 			{
 				/* Only handle visible children */
-				if(!clutter_actor_is_visible(child)) continue;
+				if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 				/* Get child's size */
 				_xfdashboard_workspace_selector_get_preferred_width_for_child(self,
@@ -811,7 +1020,7 @@ static void _xfdashboard_workspace_selector_allocate(ClutterActor *inActor,
 		clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inActor));
 		while(clutter_actor_iter_next(&iter, &child))
 		{
-			if(!clutter_actor_is_visible(child)) continue;
+			if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 			clutter_actor_get_preferred_width(child, childHeight, NULL, &childWidth);
 			totalWidth+=childWidth+priv->spacing;
@@ -824,7 +1033,7 @@ static void _xfdashboard_workspace_selector_allocate(ClutterActor *inActor,
 	while(clutter_actor_iter_next(&iter, &child))
 	{
 		/* Is child visible? */
-		if(!clutter_actor_is_visible(child)) continue;
+		if(!clutter_actor_is_visible(child) || child==priv->addButton) continue;
 
 		/* Calculate new position and size of child */
 		if(priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL)
@@ -851,6 +1060,18 @@ static void _xfdashboard_workspace_selector_allocate(ClutterActor *inActor,
 		/* Set up for next child */
 		if(priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL) childAllocation.x1=floor(childAllocation.x1+childWidth+priv->spacing);
 			else childAllocation.y1=floor(childAllocation.y1+childHeight+priv->spacing);
+	}
+
+	/* Set allocation of add button next to last workspace */
+	if(priv->addButton && clutter_actor_is_visible(priv->addButton))
+	{
+		clutter_actor_get_preferred_size(priv->addButton, NULL, NULL, &childWidth, &childHeight);
+
+		childAllocation.x1=floor(MAX(0.0f, MIN(childAllocation.x1, availableWidth-childWidth)));
+		childAllocation.x2=floor(childAllocation.x1+childWidth);
+		childAllocation.y1=floor(MAX(0.0f, (availableHeight-childHeight)/2.0f));
+		childAllocation.y2=floor(childAllocation.y1+childHeight);
+		clutter_actor_allocate(priv->addButton, &childAllocation, inFlags);
 	}
 }
 
@@ -1045,12 +1266,18 @@ static ClutterActor* _xfdashboard_workspace_selector_focusable_find_selection(Xf
 				(inDirection==XFDASHBOARD_SELECTION_TARGET_PAGE_RIGHT && priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL))
 			{
 				newSelection=clutter_actor_get_last_child(CLUTTER_ACTOR(self));
+
+				/* Skip add button which is always the last child */
+				if(newSelection && newSelection==priv->addButton)
+				{
+					newSelection=clutter_actor_get_previous_sibling(newSelection);
+				}
 			}
 			break;
 
 		case XFDASHBOARD_SELECTION_TARGET_NEXT:
 			newSelection=clutter_actor_get_next_sibling(CLUTTER_ACTOR(selection));
-			if(!newSelection) newSelection=clutter_actor_get_previous_sibling(CLUTTER_ACTOR(selection));
+			if(!newSelection || newSelection==priv->addButton) newSelection=clutter_actor_get_previous_sibling(CLUTTER_ACTOR(selection));
 			break;
 
 		default:
@@ -1151,6 +1378,18 @@ static void _xfdashboard_workspace_selector_dispose(GObject *inObject)
 	XfdashboardWorkspaceSelectorPrivate		*priv=self->priv;
 
 	/* Release allocated resources */
+	if(priv->addTimeoutID)
+	{
+		g_source_remove(priv->addTimeoutID);
+		priv->addTimeoutID=0;
+	}
+
+	if(priv->addButton)
+	{
+		clutter_actor_destroy(priv->addButton);
+		priv->addButton=NULL;
+	}
+
 	if(priv->activeWorkspace)
 	{
 		_xfdashboard_workspace_selector_on_active_workspace_changed(self, NULL, priv->activeWorkspace);
@@ -1198,6 +1437,10 @@ static void _xfdashboard_workspace_selector_set_property(GObject *inObject,
 			xfdashboard_workspace_selector_set_show_current_monitor_only(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_ALLOW_WORKSPACE_CHANGES:
+			xfdashboard_workspace_selector_set_allow_workspace_changes(self, g_value_get_boolean(inValue));
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -1238,6 +1481,10 @@ static void _xfdashboard_workspace_selector_get_property(GObject *inObject,
 			g_value_set_boolean(outValue, priv->showCurrentMonitorOnly);
 			break;
 
+		case PROP_ALLOW_WORKSPACE_CHANGES:
+			g_value_set_boolean(outValue, priv->allowWorkspaceChanges);
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -1264,6 +1511,13 @@ static void xfdashboard_workspace_selector_class_init(XfdashboardWorkspaceSelect
 	clutterActorClass->allocate=_xfdashboard_workspace_selector_allocate;
 
 	/* Define properties */
+	XfdashboardWorkspaceSelectorProperties[PROP_ALLOW_WORKSPACE_CHANGES]=
+		g_param_spec_boolean("allow-workspace-changes",
+								"Allow workspace changes",
+								"Whether workspaces can be closed and, at horizontal orientation, added",
+								FALSE,
+								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	XfdashboardWorkspaceSelectorProperties[PROP_SPACING]=
 		g_param_spec_float("spacing",
 								"Spacing",
@@ -1314,6 +1568,7 @@ static void xfdashboard_workspace_selector_class_init(XfdashboardWorkspaceSelect
 
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_SPACING]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_ALLOW_WORKSPACE_CHANGES]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_ORIENTATION]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_MAX_SIZE]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_MAX_FRACTION]);
@@ -1347,7 +1602,26 @@ static void xfdashboard_workspace_selector_init(XfdashboardWorkspaceSelector *se
 	requestMode=(priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL ? CLUTTER_REQUEST_HEIGHT_FOR_WIDTH : CLUTTER_REQUEST_WIDTH_FOR_HEIGHT);
 	clutter_actor_set_request_mode(CLUTTER_ACTOR(self), requestMode);
 
+	/* Create button to add a workspace which is faded in when pointer stays at
+	 * the right side of workspaces. Workspaces are always inserted before it.
+	 */
+	priv->addButton=xfdashboard_button_new();
+	xfdashboard_stylable_add_class(XFDASHBOARD_STYLABLE(priv->addButton), "add-button");
+	clutter_actor_set_reactive(priv->addButton, FALSE);
+	clutter_actor_set_opacity(priv->addButton, 0);
+	clutter_actor_hide(priv->addButton);
+	clutter_actor_add_child(CLUTTER_ACTOR(self), priv->addButton);
+
 	/* Connect signals */
+	g_signal_connect_swapped(priv->addButton, "clicked", G_CALLBACK(_xfdashboard_workspace_selector_on_add_clicked), self);
+	g_signal_connect(self, "enter-event", G_CALLBACK(_xfdashboard_workspace_selector_on_pointer_inside), NULL);
+	g_signal_connect(self, "motion-event", G_CALLBACK(_xfdashboard_workspace_selector_on_pointer_inside), NULL);
+	g_signal_connect(self, "leave-event", G_CALLBACK(_xfdashboard_workspace_selector_on_pointer_left), NULL);
+	g_signal_connect_object(xfdashboard_core_get_default(),
+							"suspend",
+							G_CALLBACK(_xfdashboard_workspace_selector_on_suspend),
+							self,
+							G_CONNECT_SWAPPED);
 	g_signal_connect(self, "scroll-event", G_CALLBACK(_xfdashboard_workspace_selector_on_scroll_event), NULL);
 
 	g_signal_connect_swapped(priv->windowTracker,
@@ -1461,6 +1735,7 @@ void xfdashboard_workspace_selector_set_orientation(XfdashboardWorkspaceSelector
 		requestMode=(priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL ? CLUTTER_REQUEST_HEIGHT_FOR_WIDTH : CLUTTER_REQUEST_WIDTH_FOR_HEIGHT);
 		clutter_actor_set_request_mode(CLUTTER_ACTOR(self), requestMode);
 
+		_xfdashboard_workspace_selector_update_workspace_changes(self);
 		clutter_actor_queue_relayout(CLUTTER_ACTOR(self));
 
 		/* Notify about property change */
@@ -1623,5 +1898,36 @@ void xfdashboard_workspace_selector_set_show_current_monitor_only(XfdashboardWor
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWorkspaceSelectorProperties[PROP_SHOW_CURRENT_MONITOR_ONLY]);
+	}
+}
+
+/* Get/set if workspaces can be closed and added */
+gboolean xfdashboard_workspace_selector_get_allow_workspace_changes(XfdashboardWorkspaceSelector *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self), FALSE);
+
+	return(self->priv->allowWorkspaceChanges);
+}
+
+void xfdashboard_workspace_selector_set_allow_workspace_changes(XfdashboardWorkspaceSelector *self, gboolean inAllowChanges)
+{
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->allowWorkspaceChanges!=inAllowChanges)
+	{
+		/* Set value */
+		priv->allowWorkspaceChanges=inAllowChanges;
+
+		/* Update actors and layout */
+		_xfdashboard_workspace_selector_update_workspace_changes(self);
+		clutter_actor_queue_relayout(CLUTTER_ACTOR(self));
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWorkspaceSelectorProperties[PROP_ALLOW_WORKSPACE_CHANGES]);
 	}
 }

@@ -67,6 +67,7 @@ struct _XfdashboardLiveWorkspaceClass
 	/*< public >*/
 	/* Virtual functions */
 	void (*clicked)(XfdashboardLiveWorkspace *self);
+	void (*close)(XfdashboardLiveWorkspace *self);
 };
 
 /* Public API */
@@ -86,6 +87,9 @@ void xfdashboard_live_workspace_set_background_image_type(XfdashboardLiveWorkspa
 
 gboolean xfdashboard_live_workspace_get_show_workspace_name(XfdashboardLiveWorkspace *self);
 void xfdashboard_live_workspace_set_show_workspace_name(XfdashboardLiveWorkspace *self, gboolean inIsVisible);
+
+gboolean xfdashboard_live_workspace_get_allow_close(XfdashboardLiveWorkspace *self);
+void xfdashboard_live_workspace_set_allow_close(XfdashboardLiveWorkspace *self, gboolean inAllowClose);
 
 gfloat xfdashboard_live_workspace_get_workspace_name_padding(XfdashboardLiveWorkspace *self);
 void xfdashboard_live_workspace_set_workspace_name_padding(XfdashboardLiveWorkspace *self, gfloat inPadding);

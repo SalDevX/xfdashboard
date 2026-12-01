@@ -788,6 +788,107 @@ XfdashboardWindowTrackerWorkspace* xfdashboard_window_tracker_get_workspace_by_n
 	return(NULL);
 }
 
+/* Request window manager to change number of workspaces */
+static void _xfdashboard_window_tracker_set_workspaces_count(XfdashboardWindowTracker *self, gint inCount)
+{
+	XfdashboardWindowTrackerInterface		*iface;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER(self));
+	g_return_if_fail(inCount>0);
+
+	iface=XFDASHBOARD_WINDOW_TRACKER_GET_IFACE(self);
+
+	/* Call virtual function */
+	if(iface->set_workspaces_count)
+	{
+		iface->set_workspaces_count(self, inCount);
+		return;
+	}
+
+	/* If we get here the virtual function was not overridden */
+	XFDASHBOARD_WINDOWS_TRACKER_WARN_NOT_IMPLEMENTED(self, "set_workspaces_count");
+}
+
+/**
+ * xfdashboard_window_tracker_add_workspace:
+ * @self: A #XfdashboardWindowTracker
+ *
+ * Requests the window manager to add a new workspace after the last one.
+ */
+void xfdashboard_window_tracker_add_workspace(XfdashboardWindowTracker *self)
+{
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER(self));
+
+	_xfdashboard_window_tracker_set_workspaces_count(self, xfdashboard_window_tracker_get_workspaces_count(self)+1);
+}
+
+/**
+ * xfdashboard_window_tracker_remove_workspace:
+ * @self: A #XfdashboardWindowTracker
+ * @inWorkspace: The #XfdashboardWindowTrackerWorkspace to remove
+ *
+ * Removes the workspace @inWorkspace without closing any window. Its windows
+ * are moved to the previous workspace or, if it is the first one, to the next
+ * workspace. The last remaining workspace cannot be removed.
+ */
+void xfdashboard_window_tracker_remove_workspace(XfdashboardWindowTracker *self,
+													XfdashboardWindowTrackerWorkspace *inWorkspace)
+{
+	XfdashboardWindowTrackerWorkspace		*workspace;
+	GList									*iter;
+	gint									count;
+	gint									removed;
+	gint									number;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER(self));
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WORKSPACE(inWorkspace));
+
+	/* Do not remove the last remaining workspace */
+	count=xfdashboard_window_tracker_get_workspaces_count(self);
+	if(count<=1) return;
+
+	removed=xfdashboard_window_tracker_workspace_get_number(inWorkspace);
+	g_return_if_fail(removed>=0 && removed<count);
+
+	/* Only the last workspace can be removed. So move all windows at the
+	 * workspace to remove and all following ones to their previous workspace.
+	 * Windows at first workspace stay there and are joined by the windows of
+	 * the second one. Pinned windows have no workspace and do not need to be
+	 * moved.
+	 */
+	for(iter=xfdashboard_window_tracker_get_windows(self); iter; iter=g_list_next(iter))
+	{
+		XfdashboardWindowTrackerWindow		*window;
+
+		window=XFDASHBOARD_WINDOW_TRACKER_WINDOW(iter->data);
+		if(!window || xfdashboard_window_tracker_window_is_stage(window)) continue;
+
+		workspace=xfdashboard_window_tracker_window_get_workspace(window);
+		if(!workspace) continue;
+
+		number=xfdashboard_window_tracker_workspace_get_number(workspace);
+		if(number<=0 || number<removed) continue;
+
+		workspace=xfdashboard_window_tracker_get_workspace_by_number(self, number-1);
+		if(workspace) xfdashboard_window_tracker_window_move_to_workspace(window, workspace);
+	}
+
+	/* Keep showing the same windows by following them */
+	workspace=xfdashboard_window_tracker_get_active_workspace(self);
+	if(workspace)
+	{
+		number=xfdashboard_window_tracker_workspace_get_number(workspace);
+		if(number>0 && number>=removed)
+		{
+			workspace=xfdashboard_window_tracker_get_workspace_by_number(self, number-1);
+			if(workspace) xfdashboard_window_tracker_workspace_activate(workspace);
+		}
+	}
+
+	/* Remove last workspace which has no windows anymore */
+	_xfdashboard_window_tracker_set_workspaces_count(self, count-1);
+}
+
 /**
  * xfdashboard_window_tracker_supports_multiple_monitors:
  * @self: A #XfdashboardWindowTracker

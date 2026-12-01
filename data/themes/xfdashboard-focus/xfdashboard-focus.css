@@ -21,6 +21,7 @@ XfdashboardStageInterface
 XfdashboardWorkspaceSelector
 {
 	orientation: horizontal;
+	allow-workspace-changes: true;
 	spacing: 14.0;
 	max-fraction: 0.14;
 	using-fraction: true;
@@ -51,6 +52,35 @@ XfdashboardLiveWorkspace:active
 {
 	outline-color: #5cc8b8ff;
 	outline-width: 3.0;
+}
+
+XfdashboardLiveWorkspace XfdashboardButton.close-button
+{
+	icon-name: "window-close-symbolic";
+	icon-size: 16;
+	button-style: icon;
+	background-type: fill rounded-corners;
+	background-fill-color: #141821f0;
+	corners: all;
+	corner-radius: 10.0;
+	padding: 5.0;
+}
+
+XfdashboardWorkspaceSelector XfdashboardButton.add-button
+{
+	icon-name: "list-add-symbolic";
+	icon-size: 32;
+	button-style: icon;
+	background-type: fill rounded-corners;
+	background-fill-color: #ffffff20;
+	corners: all;
+	corner-radius: 14.0;
+	padding: 12.0;
+}
+
+XfdashboardWorkspaceSelector XfdashboardButton.add-button:hover
+{
+	background-fill-color: #5cc8b870;
 }
 
 /* Search box */

@@ -1275,6 +1275,16 @@ static XfdashboardWindowTrackerWorkspace* _xfdashboard_window_tracker_x11_window
 	return(XFDASHBOARD_WINDOW_TRACKER_WORKSPACE(workspace));
 }
 
+/* Request window manager to change number of workspaces */
+static void _xfdashboard_window_tracker_x11_window_tracker_set_workspaces_count(XfdashboardWindowTracker *inWindowTracker,
+																				gint inCount)
+{
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_X11(inWindowTracker));
+	g_return_if_fail(inCount>0);
+
+	wnck_screen_change_workspace_count(XFDASHBOARD_WINDOW_TRACKER_X11(inWindowTracker)->priv->screen, inCount);
+}
+
 /* Determine if multiple monitors are supported */
 static gboolean _xfdashboard_window_tracker_x11_window_tracker_supports_multiple_monitors(XfdashboardWindowTracker *inWindowTracker)
 {
@@ -1572,6 +1582,7 @@ static void _xfdashboard_window_tracker_x11_window_tracker_iface_init(Xfdashboar
 	iface->get_workspaces=_xfdashboard_window_tracker_x11_window_tracker_get_workspaces;
 	iface->get_active_workspace=_xfdashboard_window_tracker_x11_window_tracker_get_active_workspace;
 	iface->get_workspace_by_number=_xfdashboard_window_tracker_x11_window_tracker_get_workspace_by_number;
+	iface->set_workspaces_count=_xfdashboard_window_tracker_x11_window_tracker_set_workspaces_count;
 
 	iface->supports_multiple_monitors=_xfdashboard_window_tracker_x11_window_tracker_supports_multiple_monitors;
 	iface->get_monitors_count=_xfdashboard_window_tracker_x11_window_tracker_get_monitors_count;

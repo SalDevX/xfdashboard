@@ -56,6 +56,7 @@ typedef struct _XfdashboardWindowTrackerInterface	XfdashboardWindowTrackerInterf
  * @get_workspaces: Get list of workspaces tracked
  * @get_active_workspace: Get the current active workspace
  * @get_workspace_by_number: Get workspace by its index
+ * @set_workspaces_count: Request window manager to change number of workspaces
  * @supports_multiple_monitors: Whether the window trackers supports and tracks
  *    multiple monitors or not
  * @get_monitors_count: Get number of monitors
@@ -114,6 +115,7 @@ struct _XfdashboardWindowTrackerInterface
 	GList* (*get_workspaces)(XfdashboardWindowTracker *self);
 	XfdashboardWindowTrackerWorkspace* (*get_active_workspace)(XfdashboardWindowTracker *self);
 	XfdashboardWindowTrackerWorkspace* (*get_workspace_by_number)(XfdashboardWindowTracker *self, gint inNumber);
+	void (*set_workspaces_count)(XfdashboardWindowTracker *self, gint inCount);
 
 	gboolean (*supports_multiple_monitors)(XfdashboardWindowTracker *self);
 	gint (*get_monitors_count)(XfdashboardWindowTracker *self);
@@ -181,6 +183,10 @@ GList* xfdashboard_window_tracker_get_workspaces(XfdashboardWindowTracker *self)
 XfdashboardWindowTrackerWorkspace* xfdashboard_window_tracker_get_active_workspace(XfdashboardWindowTracker *self);
 XfdashboardWindowTrackerWorkspace* xfdashboard_window_tracker_get_workspace_by_number(XfdashboardWindowTracker *self,
 																						gint inNumber);
+
+void xfdashboard_window_tracker_add_workspace(XfdashboardWindowTracker *self);
+void xfdashboard_window_tracker_remove_workspace(XfdashboardWindowTracker *self,
+													XfdashboardWindowTrackerWorkspace *inWorkspace);
 
 gboolean xfdashboard_window_tracker_supports_multiple_monitors(XfdashboardWindowTracker *self);
 gint xfdashboard_window_tracker_get_monitors_count(XfdashboardWindowTracker *self);

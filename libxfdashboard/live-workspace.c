@@ -54,6 +54,11 @@ struct _XfdashboardLiveWorkspacePrivate
 	ClutterActor							*backgroundImageLayer;
 	ClutterActor							*actorTitle;
 	ClutterAction							*clickAction;
+
+	gboolean								allowClose;
+	ClutterActor							*actorClose;
+	gboolean								closeVisible;
+	guint									closeTimeoutID;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE(XfdashboardLiveWorkspace,
@@ -80,6 +85,7 @@ static GParamSpec* XfdashboardLiveWorkspaceProperties[PROP_LAST]={ 0, };
 enum
 {
 	SIGNAL_CLICKED,
+	SIGNAL_CLOSE,
 
 	SIGNAL_LAST
 };
@@ -88,6 +94,100 @@ static guint XfdashboardLiveWorkspaceSignals[SIGNAL_LAST]={ 0, };
 
 /* IMPLEMENTATION: Private variables and methods */
 #define DEFAULT_DRAG_HANDLE_SIZE						32.0f
+#define DEFAULT_CLOSE_DELAY								2000
+#define DEFAULT_CLOSE_PADDING							6.0f
+#define DEFAULT_FADE_DURATION							200
+
+/* Fade close button in or out */
+static void _xfdashboard_live_workspace_set_close_visible(XfdashboardLiveWorkspace *self, gboolean inVisible)
+{
+	XfdashboardLiveWorkspacePrivate			*priv;
+
+	priv=self->priv;
+
+	/* Stop waiting to show close button */
+	if(priv->closeTimeoutID)
+	{
+		g_source_remove(priv->closeTimeoutID);
+		priv->closeTimeoutID=0;
+	}
+
+	/* Do nothing if visibility does not change */
+	if(!priv->actorClose || priv->closeVisible==inVisible) return;
+
+	priv->closeVisible=inVisible;
+
+	clutter_actor_save_easing_state(priv->actorClose);
+	clutter_actor_set_easing_duration(priv->actorClose, xfdashboard_settings_get_enable_animations(xfdashboard_core_get_settings(NULL)) ? DEFAULT_FADE_DURATION : 0);
+	clutter_actor_set_opacity(priv->actorClose, inVisible ? 255 : 0);
+	clutter_actor_restore_easing_state(priv->actorClose);
+}
+
+/* Pointer was long enough at this actor so show close button */
+static gboolean _xfdashboard_live_workspace_on_close_timeout(gpointer inUserData)
+{
+	XfdashboardLiveWorkspace				*self;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(inUserData), G_SOURCE_REMOVE);
+
+	self=XFDASHBOARD_LIVE_WORKSPACE(inUserData);
+	self->priv->closeTimeoutID=0;
+
+	/* The last remaining workspace cannot be closed */
+	if(self->priv->allowClose &&
+		xfdashboard_window_tracker_get_workspaces_count(self->priv->windowTracker)>1)
+	{
+		_xfdashboard_live_workspace_set_close_visible(self, TRUE);
+	}
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Pointer entered this actor or moved inside */
+static gboolean _xfdashboard_live_workspace_on_pointer_inside(XfdashboardLiveWorkspace *self,
+																ClutterEvent *inEvent,
+																gpointer inUserData)
+{
+	XfdashboardLiveWorkspacePrivate			*priv;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+
+	if(priv->allowClose && !priv->closeVisible && !priv->closeTimeoutID)
+	{
+		priv->closeTimeoutID=g_timeout_add(DEFAULT_CLOSE_DELAY, _xfdashboard_live_workspace_on_close_timeout, self);
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Pointer left this actor or one of its children */
+static gboolean _xfdashboard_live_workspace_on_pointer_left(XfdashboardLiveWorkspace *self,
+															ClutterEvent *inEvent,
+															gpointer inUserData)
+{
+	ClutterActor							*related;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self), CLUTTER_EVENT_PROPAGATE);
+
+	/* Pointer is still inside if it only moved between this actor and its children */
+	related=clutter_event_get_related(inEvent);
+	if(!related || !clutter_actor_contains(CLUTTER_ACTOR(self), related))
+	{
+		_xfdashboard_live_workspace_set_close_visible(self, FALSE);
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Application will be suspended so hide close button */
+static void _xfdashboard_live_workspace_on_suspend(XfdashboardLiveWorkspace *self, gpointer inUserData)
+{
+	g_return_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self));
+
+	_xfdashboard_live_workspace_set_close_visible(self, FALSE);
+}
 
 /* Check if window should be shown */
 static gboolean _xfdashboard_live_workspace_is_visible_window(XfdashboardLiveWorkspace *self,
@@ -371,6 +471,9 @@ static ClutterActor* _xfdashboard_live_workspace_create_and_add_window_actor(Xfd
 static void _xfdashboard_live_workspace_on_clicked(XfdashboardLiveWorkspace *self, ClutterActor *inActor, gpointer inUserData)
 {
 	XfdashboardClickAction			*action;
+	gfloat							eventX, eventY;
+	gfloat							relX, relY;
+	ClutterActorBox					closeBox;
 
 	g_return_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self));
 	g_return_if_fail(XFDASHBOARD_IS_CLICK_ACTION(inUserData));
@@ -382,6 +485,27 @@ static void _xfdashboard_live_workspace_on_clicked(XfdashboardLiveWorkspace *sel
 	 */
 	if(xfdashboard_click_action_is_left_button_or_tap(action))
 	{
+		/* Check if click happened in visible close button */
+		if(self->priv->closeVisible)
+		{
+			xfdashboard_click_action_get_coords(action, &eventX, &eventY);
+			if(clutter_actor_transform_stage_point(CLUTTER_ACTOR(self), eventX, eventY, &relX, &relY))
+			{
+				clutter_actor_get_allocation_box(self->priv->actorClose, &closeBox);
+				if(clutter_actor_box_contains(&closeBox, relX, relY))
+				{
+					/* Hide close button as this actor might be reused for
+					 * the next workspace.
+					 */
+					_xfdashboard_live_workspace_set_close_visible(self, FALSE);
+
+					/* Emit "close" signal */
+					g_signal_emit(self, XfdashboardLiveWorkspaceSignals[SIGNAL_CLOSE], 0);
+					return;
+				}
+			}
+		}
+
 		/* Emit "clicked" signal */
 		g_signal_emit(self, XfdashboardLiveWorkspaceSignals[SIGNAL_CLICKED], 0);
 	}
@@ -798,6 +922,21 @@ static void _xfdashboard_live_workspace_allocate(ClutterActor *self,
 		clutter_actor_allocate(priv->actorTitle, &childAllocation, inFlags);
 	}
 
+	/* Set allocation of close button at top-right corner */
+	if(priv->actorClose)
+	{
+		gfloat							closeWidth, closeHeight;
+
+		clutter_actor_get_preferred_size(priv->actorClose, NULL, NULL, &closeWidth, &closeHeight);
+
+		childAllocation.x2=floor(clutter_actor_box_get_width(inBox)-DEFAULT_CLOSE_PADDING);
+		childAllocation.x1=floor(MAX(0.0f, childAllocation.x2-closeWidth));
+		childAllocation.y1=DEFAULT_CLOSE_PADDING;
+		childAllocation.y2=floor(childAllocation.y1+closeHeight);
+		childAllocation.x2=MAX(childAllocation.x1, childAllocation.x2);
+		clutter_actor_allocate(priv->actorClose, &childAllocation, inFlags);
+	}
+
 	/* If we handle no workspace to not set allocation of children */
 	if(!priv->workspace) return;
 
@@ -852,6 +991,18 @@ static void _xfdashboard_live_workspace_dispose(GObject *inObject)
 	XfdashboardLiveWorkspacePrivate		*priv=self->priv;
 
 	/* Dispose allocated resources */
+	if(priv->closeTimeoutID)
+	{
+		g_source_remove(priv->closeTimeoutID);
+		priv->closeTimeoutID=0;
+	}
+
+	if(priv->actorClose)
+	{
+		clutter_actor_destroy(priv->actorClose);
+		priv->actorClose=NULL;
+	}
+
 	if(priv->actorTitle)
 	{
 		clutter_actor_destroy(priv->actorTitle);
@@ -1039,6 +1190,17 @@ static void xfdashboard_live_workspace_class_init(XfdashboardLiveWorkspaceClass 
 						g_cclosure_marshal_VOID__VOID,
 						G_TYPE_NONE,
 						0);
+
+	XfdashboardLiveWorkspaceSignals[SIGNAL_CLOSE]=
+		g_signal_new("close",
+						G_TYPE_FROM_CLASS(klass),
+						G_SIGNAL_RUN_LAST,
+						G_STRUCT_OFFSET(XfdashboardLiveWorkspaceClass, close),
+						NULL,
+						NULL,
+						g_cclosure_marshal_VOID__VOID,
+						G_TYPE_NONE,
+						0);
 }
 
 /* Object initialization
@@ -1080,6 +1242,25 @@ static void xfdashboard_live_workspace_init(XfdashboardLiveWorkspace *self)
 	clutter_actor_set_reactive(priv->actorTitle, FALSE);
 	clutter_actor_hide(priv->actorTitle);
 	clutter_actor_add_child(CLUTTER_ACTOR(self), priv->actorTitle);
+
+	/* Create close button which is faded in when pointer stays at this actor.
+	 * Clicks at it are handled by this actor.
+	 */
+	priv->actorClose=xfdashboard_button_new();
+	xfdashboard_stylable_add_class(XFDASHBOARD_STYLABLE(priv->actorClose), "close-button");
+	clutter_actor_set_reactive(priv->actorClose, FALSE);
+	clutter_actor_set_opacity(priv->actorClose, 0);
+	clutter_actor_hide(priv->actorClose);
+	clutter_actor_add_child(CLUTTER_ACTOR(self), priv->actorClose);
+
+	g_signal_connect(self, "enter-event", G_CALLBACK(_xfdashboard_live_workspace_on_pointer_inside), NULL);
+	g_signal_connect(self, "motion-event", G_CALLBACK(_xfdashboard_live_workspace_on_pointer_inside), NULL);
+	g_signal_connect(self, "leave-event", G_CALLBACK(_xfdashboard_live_workspace_on_pointer_left), NULL);
+	g_signal_connect_object(xfdashboard_core_get_default(),
+							"suspend",
+							G_CALLBACK(_xfdashboard_live_workspace_on_suspend),
+							self,
+							G_CONNECT_SWAPPED);
 
 	/* Connect signals to window tracker */
 	g_signal_connect_swapped(priv->windowTracker,
@@ -1374,5 +1555,33 @@ void xfdashboard_live_workspace_set_workspace_name_padding(XfdashboardLiveWorksp
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardLiveWorkspaceProperties[PROP_WORKSPACE_NAME_PADDING]);
+	}
+}
+
+/* Get/set if a close button should be shown when pointer stays at this actor */
+gboolean xfdashboard_live_workspace_get_allow_close(XfdashboardLiveWorkspace *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self), FALSE);
+
+	return(self->priv->allowClose);
+}
+
+void xfdashboard_live_workspace_set_allow_close(XfdashboardLiveWorkspace *self, gboolean inAllowClose)
+{
+	XfdashboardLiveWorkspacePrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(self));
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->allowClose!=inAllowClose)
+	{
+		priv->allowClose=inAllowClose;
+
+		if(!priv->allowClose) _xfdashboard_live_workspace_set_close_visible(self, FALSE);
+
+		if(priv->allowClose) clutter_actor_show(priv->actorClose);
+			else clutter_actor_hide(priv->actorClose);
 	}
 }
