@@ -792,7 +792,8 @@ static void _xfdashboard_window_tracker_x11_on_workspace_destroyed(XfdashboardWi
 	/* Should not happen but if destroyed workspace is the last active known one,
 	 * then reset to NULL
 	 */
-	if(xfdashboard_window_tracker_workspace_x11_get_workspace(priv->activeWorkspace)==inWorkspace)
+	if(priv->activeWorkspace &&
+		xfdashboard_window_tracker_workspace_x11_get_workspace(priv->activeWorkspace)==inWorkspace)
 	{
 		priv->activeWorkspace=NULL;
 	}
