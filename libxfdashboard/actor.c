@@ -939,10 +939,13 @@ static void _xfdashboard_actor_remove_animation(XfdashboardActor *self,
 	 * animation is found, stop it. It will be remove from list of animations
 	 * automatically.
 	 */
-	for(iter=priv->animations; iter; iter=g_slist_next(iter))
+	for(iter=priv->animations; iter; )
 	{
-		/* Get animation entry at iterator */
+		/* Stopping an animation removes and frees its entry in the list, so
+		 * move iterator to next entry before the current one might be freed.
+		 */
 		data=(XfdashboardActorAnimationEntry*)iter->data;
+		iter=g_slist_next(iter);
 		if(!data) continue;
 
 		/* Check if animation entry matches the signal to lookup */
