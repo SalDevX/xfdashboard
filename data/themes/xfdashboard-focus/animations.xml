@@ -1,0 +1,147 @@
+<animations>
+	<trigger id="stage-created" sender="XfdashboardStageInterface" signal="created">
+		<timeline delay="0" duration="180" mode="ease-out-cubic">
+			<apply>
+				<property name="opacity" from="0" to="255" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="view-visible" sender="XfdashboardView" signal="show">
+		<timeline delay="0" duration="180" mode="ease-out-cubic">
+			<apply>
+				<property name="opacity" from="0" to="255" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-moved" sender="XfdashboardLiveWindow" signal="move-resize">
+		<timeline delay="0" duration="220" mode="ease-out-cubic">
+			<apply>
+				<property name="x" />
+				<property name="y" />
+				<property name="width" />
+				<property name="height" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="quicklaunch-item-moved" sender="XfdashboardQuicklaunch XfdashboardApplicationButton" signal="move-resize">
+		<timeline delay="0" duration="100" mode="ease-out-cubic">
+			<apply>
+				<property name="x" />
+				<property name="y" />
+				<property name="width" />
+				<property name="height" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-destroyed" sender="XfdashboardLiveWindowSimple" signal="destroy">
+		<timeline delay="0" duration="150" mode="ease-out-cubic">
+			<apply>
+				<property name="opacity" to="0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-hover" sender="XfdashboardWindowsView XfdashboardLiveWindow" signal="pseudo-class-added:hover">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.04" />
+				<property name="scale-y" to="1.04" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-unhover" sender="XfdashboardWindowsView XfdashboardLiveWindow" signal="pseudo-class-removed:hover">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.0" />
+				<property name="scale-y" to="1.0" />
+				<property name="z-position" to="0.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-unhover-keep-zoom" sender="XfdashboardWindowsView XfdashboardLiveWindow:selected" signal="pseudo-class-removed:hover">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.04" />
+				<property name="scale-y" to="1.04" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-selected" sender="XfdashboardWindowsView XfdashboardLiveWindow" signal="pseudo-class-added:selected">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.04" />
+				<property name="scale-y" to="1.04" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-unselected" sender="XfdashboardWindowsView XfdashboardLiveWindow" signal="pseudo-class-removed:selected">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.0" />
+				<property name="scale-y" to="1.0" />
+				<property name="z-position" to="0.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="window-unselected-keep-zoom" sender="XfdashboardWindowsView XfdashboardLiveWindow:hover" signal="pseudo-class-removed:selected">
+		<timeline delay="0" duration="160" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.04" />
+				<property name="scale-y" to="1.04" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="workspace-hover" sender="XfdashboardWorkspaceSelector XfdashboardLiveWorkspace" signal="pseudo-class-added:hover">
+		<timeline delay="0" duration="140" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.05" />
+				<property name="scale-y" to="1.05" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="workspace-unhover" sender="XfdashboardWorkspaceSelector XfdashboardLiveWorkspace" signal="pseudo-class-removed:hover">
+		<timeline delay="0" duration="140" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.0" />
+				<property name="scale-y" to="1.0" />
+				<property name="z-position" to="0.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="quicklaunch-item-hover" sender="XfdashboardQuicklaunch XfdashboardApplicationButton" signal="pseudo-class-added:hover">
+		<timeline delay="0" duration="140" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.15" />
+				<property name="scale-y" to="1.15" />
+				<property name="z-position" to="1.0" />
+			</apply>
+		</timeline>
+	</trigger>
+
+	<trigger id="quicklaunch-item-unhover" sender="XfdashboardQuicklaunch XfdashboardApplicationButton" signal="pseudo-class-removed:hover">
+		<timeline delay="0" duration="140" mode="ease-out-cubic">
+			<apply>
+				<property name="scale-x" to="1.0" />
+				<property name="scale-y" to="1.0" />
+				<property name="z-position" to="0.0" />
+			</apply>
+		</timeline>
+	</trigger>
+</animations>

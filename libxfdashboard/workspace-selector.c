@@ -798,6 +798,28 @@ static void _xfdashboard_workspace_selector_allocate(ClutterActor *inActor,
 
 	/* Calculate new position and size of visible children */
 	childAllocation.x1=childAllocation.y1=priv->spacing;
+
+	/* Center children at horizontal orientation if they do not need all of
+	 * the available width.
+	 */
+	if(priv->orientation==CLUTTER_ORIENTATION_HORIZONTAL)
+	{
+		gfloat								totalWidth;
+
+		totalWidth=priv->spacing;
+		childHeight=availableHeight-(2*priv->spacing);
+		clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inActor));
+		while(clutter_actor_iter_next(&iter, &child))
+		{
+			if(!clutter_actor_is_visible(child)) continue;
+
+			clutter_actor_get_preferred_width(child, childHeight, NULL, &childWidth);
+			totalWidth+=childWidth+priv->spacing;
+		}
+
+		if(totalWidth<availableWidth) childAllocation.x1+=floor((availableWidth-totalWidth)/2.0f);
+	}
+
 	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inActor));
 	while(clutter_actor_iter_next(&iter, &child))
 	{

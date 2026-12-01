@@ -82,6 +82,7 @@ struct _XfdashboardWindowsViewPrivate
 	XfdashboardWindowTrackerWorkspace	*workspace;
 	gfloat								spacing;
 	gboolean							preventUpscaling;
+	gboolean							centerWindows;
 	gboolean							isScrollEventChangingWorkspace;
 
 	/* Instance related */
@@ -119,6 +120,7 @@ enum
 	PROP_WORKSPACE,
 	PROP_SPACING,
 	PROP_PREVENT_UPSCALING,
+	PROP_CENTER_WINDOWS,
 	PROP_SCROLL_EVENT_CHANGES_WORKSPACE,
 	PROP_FILTER_MONITOR_WINDOWS,
 	PROP_FILTER_WORKSPACE_WINDOWS,
@@ -2474,6 +2476,10 @@ static void _xfdashboard_windows_view_set_property(GObject *inObject,
 			xfdashboard_windows_view_set_prevent_upscaling(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_CENTER_WINDOWS:
+			xfdashboard_windows_view_set_center_windows(self, g_value_get_boolean(inValue));
+			break;
+
 		case PROP_SCROLL_EVENT_CHANGES_WORKSPACE:
 			_xfdashboard_windows_view_set_scroll_event_changes_workspace(self, g_value_get_boolean(inValue));
 			break;
@@ -2512,6 +2518,10 @@ static void _xfdashboard_windows_view_get_property(GObject *inObject,
 
 		case PROP_PREVENT_UPSCALING:
 			g_value_set_boolean(outValue, self->priv->preventUpscaling);
+			break;
+
+		case PROP_CENTER_WINDOWS:
+			g_value_set_boolean(outValue, self->priv->centerWindows);
 			break;
 
 		case PROP_SCROLL_EVENT_CHANGES_WORKSPACE:
@@ -2586,6 +2596,13 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 							0.0f,
 							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardWindowsViewProperties[PROP_CENTER_WINDOWS]=
+		g_param_spec_boolean("center-windows",
+								"Center windows",
+								"Whether windows should be packed around the center and be as large as possible",
+								FALSE,
+								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	XfdashboardWindowsViewProperties[PROP_PREVENT_UPSCALING]=
 		g_param_spec_boolean("prevent-upscaling",
 								"Prevent upscaling",
@@ -2619,6 +2636,7 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_SPACING]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_PREVENT_UPSCALING]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_CENTER_WINDOWS]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_FILTER_MONITOR_WINDOWS]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_FILTER_WORKSPACE_WINDOWS]);
 
@@ -2907,6 +2925,7 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	priv->workspace=NULL;
 	priv->spacing=0.0f;
 	priv->preventUpscaling=FALSE;
+	priv->centerWindows=FALSE;
 	priv->selectedItem=NULL;
 	priv->isWindowsNumberShown=FALSE;
 	priv->isScrollEventChangingWorkspace=FALSE;
@@ -3019,6 +3038,39 @@ void xfdashboard_windows_view_set_spacing(XfdashboardWindowsView *self, const gf
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_SPACING]);
+	}
+}
+
+/* Get/set if windows should be centered */
+gboolean xfdashboard_windows_view_get_center_windows(XfdashboardWindowsView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), FALSE);
+
+	return(self->priv->centerWindows);
+}
+
+void xfdashboard_windows_view_set_center_windows(XfdashboardWindowsView *self, gboolean inCenterWindows)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->centerWindows!=inCenterWindows)
+	{
+		/* Set value */
+		priv->centerWindows=inCenterWindows;
+
+		/* Update layout manager */
+		if(priv->layout)
+		{
+			xfdashboard_scaled_table_layout_set_center_children(XFDASHBOARD_SCALED_TABLE_LAYOUT(priv->layout), priv->centerWindows);
+		}
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_CENTER_WINDOWS]);
 	}
 }
 

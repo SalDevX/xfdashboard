@@ -1,0 +1,266 @@
+@import(xfdashboard.css)
+
+/* Stage */
+XfdashboardStageInterface
+{
+	background-color: #0d1017d8;
+	background-image-type: desktop;
+}
+
+#notification, #tooltip
+{
+	background-type: fill outline rounded-corners;
+	background-fill-color: #1b202bf5;
+	outline-color: #ffffff24;
+	corners: all;
+	corner-radius: 10.0;
+	padding: 10.0;
+}
+
+/* Workspaces at the top */
+XfdashboardWorkspaceSelector
+{
+	orientation: horizontal;
+	spacing: 14.0;
+	max-fraction: 0.14;
+	using-fraction: true;
+	background-type: none;
+}
+
+#workspace-selector.focus
+{
+	background-type: fill rounded-corners;
+	background-fill-color: #ffffff10;
+	corners: all;
+	corner-radius: 16.0;
+}
+
+XfdashboardLiveWorkspace
+{
+	outline-color: #ffffff30;
+	outline-width: 1.0;
+}
+
+XfdashboardLiveWorkspace:hover
+{
+	outline-color: #ffffffa0;
+	outline-width: 2.0;
+}
+
+XfdashboardLiveWorkspace:active
+{
+	outline-color: #5cc8b8ff;
+	outline-width: 3.0;
+}
+
+/* Search box */
+#searchbox
+{
+	background-fill-color: #ffffff14;
+	outline-color: #ffffff24;
+	outline-width: 1.0;
+	corner-radius: 18.0;
+	padding: 10.0;
+	spacing: 10.0;
+	hint-text-color: #ffffff80;
+}
+
+#searchbox.focus
+{
+	background-fill-color: #ffffff22;
+	outline-color: #5cc8b8ff;
+	outline-width: 1.5;
+}
+
+XfdashboardWindowsView
+{
+	view-icon: "view-paged-symbolic";
+	spacing: 28.0;
+	prevent-upscaling: true;
+	center-windows: true;
+}
+
+XfdashboardApplicationsView
+{
+	view-icon: "view-list-symbolic";
+	spacing: 8.0;
+}
+
+XfdashboardSearchView
+{
+	view-icon: "folder-saved-search-symbolic";
+}
+
+/* Windows in the center */
+XfdashboardWindowContent
+{
+	include-window-frame: true;
+	unmapped-window-icon-x-fill: false;
+	unmapped-window-icon-y-fill: false;
+	unmapped-window-icon-x-align: 0.5;
+	unmapped-window-icon-y-align: 0.5;
+	unmapped-window-icon-x-scale: 2.0;
+	unmapped-window-icon-y-scale: 2.0;
+	unmapped-window-icon-anchor-point: center;
+}
+
+XfdashboardLiveWindow
+{
+	title-padding: 10.0;
+	close-padding: 10.0;
+}
+
+XfdashboardWindowsView XfdashboardLiveWindow
+{
+	background-type: outline;
+	outline-color: #ffffff20;
+	outline-width: 1.0;
+}
+
+XfdashboardWindowsView XfdashboardLiveWindow:hover
+{
+	background-type: outline;
+	outline-color: #ffffffb0;
+	outline-width: 2.0;
+}
+
+XfdashboardWindowsView XfdashboardLiveWindow:selected
+{
+	background-type: outline;
+	outline-color: #5cc8b8ff;
+	outline-width: 3.0;
+}
+
+XfdashboardLiveWindow XfdashboardButton.title,
+XfdashboardLiveWindow XfdashboardButton.close-button,
+XfdashboardLiveWindow XfdashboardButton.window-number
+{
+	background-type: fill rounded-corners;
+	background-fill-color: #141821e8;
+	corner-radius: 10.0;
+	padding: 6.0;
+}
+
+XfdashboardLiveWindow:selected XfdashboardButton.title
+{
+	background-type: fill rounded-corners;
+	background-fill-color: #23665df5;
+}
+
+.drag-actor-XfdashboardLiveWindow:drag-handle
+{
+	background-fill-color: #5cc8b850;
+	outline-color: #5cc8b8ff;
+}
+
+/* Favourites at the bottom */
+#quicklaunch, #quicklaunch:drop-target
+{
+	spacing: 8.0;
+	background-type: fill outline rounded-corners;
+	background-fill-color: #1b202bd0;
+	outline-color: #ffffff20;
+	outline-width: 1.0;
+	outline-borders: all;
+	corners: all;
+	corner-radius: 18.0;
+}
+
+#quicklaunch:drop-target,
+#quicklaunch.focus
+{
+	outline-color: #5cc8b8ff;
+}
+
+XfdashboardQuicklaunch
+{
+	normal-icon-size: 48.0;
+}
+
+#quicklaunch XfdashboardButton
+{
+	icon-size: 48;
+	effects: ;
+}
+
+#quicklaunch XfdashboardButton:hover,
+#quicklaunch XfdashboardButton:selected,
+#quicklaunch #applications-button:selected
+{
+	background-type: fill rounded-corners;
+	background-fill-color: #ffffff20;
+	corners: all;
+	corner-radius: 12.0;
+}
+
+XfdashboardQuicklaunch #applications-button
+{
+	icon-name: "view-list-symbolic";
+	background-fill-color: #5cc8b850;
+}
+
+XfdashboardQuicklaunch #applications-button:toggled
+{
+	background-type: fill rounded-corners;
+	corners: all;
+	corner-radius: 12.0;
+	icon-name: "view-paged-symbolic";
+}
+
+XfdashboardQuicklaunch #trash-button
+{
+	background-fill-color: #5cc8b850;
+}
+
+/* Applications and search results */
+XfdashboardApplicationsView XfdashboardButton:hover,
+XfdashboardSearchView XfdashboardSearchResultContainer XfdashboardButton.result-item:hover
+{
+	background-fill-color: #ffffff14;
+	corner-radius: 14.0;
+}
+
+XfdashboardApplicationsView XfdashboardButton:selected,
+XfdashboardSearchView XfdashboardSearchResultContainer XfdashboardButton:selected
+{
+	background-fill-color: #5cc8b830;
+	outline-color: #5cc8b8ff;
+	outline-width: 1.5;
+	corner-radius: 14.0;
+}
+
+XfdashboardSearchView XfdashboardSearchResultContainer .title
+{
+	outline-color: #ffffff30;
+}
+
+XfdashboardScrollbar
+{
+	slider-color: #ffffff30;
+}
+
+XfdashboardScrollbar:hover
+{
+	slider-color: #5cc8b8a0;
+}
+
+XfdashboardScrollbar:pressed
+{
+	slider-color: #5cc8b8ff;
+}
+
+/* Popup menus */
+.popup-menu
+{
+	background-fill-color: #1b202bf5;
+	outline-color: #ffffff24;
+	corner-radius: 12.0;
+}
+
+.popup-menu-item:selected,
+.popup-menu-item:hover
+{
+	background-type: fill rounded-corners;
+	background-fill-color: #5cc8b850;
+	corner-radius: 6.0;
+}

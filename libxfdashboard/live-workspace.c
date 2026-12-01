@@ -1050,6 +1050,9 @@ static void xfdashboard_live_workspace_init(XfdashboardLiveWorkspace *self)
 
 	priv=self->priv=xfdashboard_live_workspace_get_instance_private(self);
 
+	/* Scale from center, e.g. when a theme animates the scale */
+	clutter_actor_set_pivot_point(CLUTTER_ACTOR(self), 0.5f, 0.5f);
+
 	/* Set default values */
 	priv->windowTracker=xfdashboard_core_get_window_tracker(NULL);
 	priv->workspace=NULL;

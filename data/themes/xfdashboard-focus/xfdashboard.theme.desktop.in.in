@@ -1,0 +1,9 @@
+[Xfdashboard Theme]
+Name=xfdashboard-focus
+Comment=Centered theme with workspaces at the top and zooming windows
+Style=xfdashboard-focus.css
+Layout=xfdashboard.xml;xfdashboard-secondary.xml
+Effects=effects.xml
+Animations=animations.xml
+Author=SalDevX
+Version=@PACKAGE_VERSION@

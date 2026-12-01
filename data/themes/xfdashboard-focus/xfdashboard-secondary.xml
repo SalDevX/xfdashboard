@@ -1,0 +1,56 @@
+<interface>
+	<object class="XfdashboardStageInterface" id="secondary">
+		<child>
+			<object class="XfdashboardActor">
+				<property name="x-expand">true</property>
+				<property name="y-expand">true</property>
+				<property name="x">24</property>
+				<property name="y">12</property>
+
+				<constraint>
+					<object class="ClutterBindConstraint">
+						<property name="coordinate">width</property>
+						<property name="offset">-48</property>
+						<property name="source" ref="secondary"></property>
+					</object>
+				</constraint>
+
+				<constraint>
+					<object class="ClutterBindConstraint">
+						<property name="coordinate">height</property>
+						<property name="offset">-24</property>
+						<property name="source" ref="secondary"></property>
+					</object>
+				</constraint>
+
+				<layout>
+					<object class="XfdashboardBoxLayout">
+						<property name="orientation">vertical</property>
+						<property name="spacing">12.0</property>
+						<property name="homogeneous">false</property>
+					</object>
+				</layout>
+
+				<child>
+					<object class="XfdashboardWorkspaceSelector">
+						<property name="can-focus">true</property>
+						<property name="x-expand">true</property>
+						<property name="show-current-monitor-only">true</property>
+					</object>
+				</child>
+
+				<child>
+					<object class="XfdashboardWindowsView" id="windows-view">
+						<property name="view-id">windows</property>
+						<property name="x-expand">true</property>
+						<property name="y-expand">true</property>
+					</object>
+				</child>
+			</object>
+		</child>
+	</object>
+
+	<focusables>
+		<focus ref="windows-view" />
+	</focusables>
+</interface>

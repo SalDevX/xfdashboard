@@ -1137,6 +1137,9 @@ static void xfdashboard_live_window_init(XfdashboardLiveWindow *self)
 
 	priv=self->priv=xfdashboard_live_window_get_instance_private(self);
 
+	/* Scale from center, e.g. when a theme animates the scale */
+	clutter_actor_set_pivot_point(CLUTTER_ACTOR(self), 0.5f, 0.5f);
+
 	/* This actor reacts on events */
 	clutter_actor_set_reactive(CLUTTER_ACTOR(self), TRUE);
 

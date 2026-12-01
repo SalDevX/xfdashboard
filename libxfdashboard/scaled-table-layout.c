@@ -43,6 +43,7 @@ struct _XfdashboardScaledTableLayoutPrivate
 	gfloat		columnSpacing;
 	gboolean	relativeScale;
 	gboolean	preventUpscaling;
+	gboolean	centerChildren;
 
 	/* Instance related */
 	gint		rows;
@@ -66,6 +67,7 @@ enum
 	PROP_COLUMN_SPACING,
 	PROP_RELATIVE_SCALE,
 	PROP_PREVENT_UPSCALING,
+	PROP_CENTER_CHILDREN,
 
 	PROP_NUMBER_CHILDREN,
 	PROP_ROWS,
@@ -112,6 +114,15 @@ static void _xfdashboard_scaled_table_layout_update_rows_and_columns(Xfdashboard
 	{
 		priv->numberChildren=numberChildren;
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardScaledTableLayoutProperties[PROP_NUMBER_CHILDREN]);
+	}
+
+	/* If children are centered then the number of rows and columns depends on
+	 * the size available and will be updated when children are allocated.
+	 */
+	if(priv->centerChildren && priv->numberChildren>0)
+	{
+		g_object_thaw_notify(G_OBJECT(self));
+		return;
 	}
 
 	/* Get request mode to determine if more rows than columns are needed
@@ -246,6 +257,173 @@ static void _xfdashboard_scaled_table_layout_get_preferred_height(ClutterLayoutM
 	if(outNaturalHeight) *outNaturalHeight=maxNaturalHeight;
 }
 
+/* Get size of row beginning at requested child (without any spacing) */
+static void _xfdashboard_scaled_table_layout_get_row_size(const ClutterSize *inSizes,
+															gint inNumberSizes,
+															gint inFirst,
+															gint inColumns,
+															gfloat *outWidth,
+															gfloat *outHeight)
+{
+	gint									i;
+
+	*outWidth=*outHeight=0.0f;
+	for(i=inFirst; i<inNumberSizes && i<(inFirst+inColumns); i++)
+	{
+		*outWidth+=inSizes[i].width;
+		*outHeight=MAX(*outHeight, inSizes[i].height);
+	}
+}
+
+/* Allocate children as large as possible, all at the same scale, and packed
+ * around the center of container. Spacing is also kept at container's border.
+ */
+static void _xfdashboard_scaled_table_layout_allocate_centered(XfdashboardScaledTableLayout *self,
+																ClutterContainer *inContainer,
+																ClutterAllocationFlags inFlags)
+{
+	XfdashboardScaledTableLayoutPrivate		*priv;
+	ClutterActor							*child;
+	ClutterActorIter						iter;
+	ClutterSize								*sizes;
+	gint									numberChildren;
+	gint									columns, rows;
+	gint									bestColumns, bestRows;
+	gint									i;
+	gfloat									width, height;
+	gfloat									rowWidth, rowHeight;
+	gfloat									totalHeight;
+	gfloat									scale, bestScale;
+	gfloat									x, y;
+
+	priv=self->priv;
+
+	/* Get natural size of each visible child */
+	numberChildren=0;
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inContainer));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(clutter_actor_is_visible(child)) numberChildren++;
+	}
+	if(numberChildren==0) return;
+
+	sizes=g_new0(ClutterSize, numberChildren);
+
+	i=0;
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inContainer));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(!clutter_actor_is_visible(child)) continue;
+
+		clutter_actor_get_preferred_size(child, NULL, NULL, &sizes[i].width, &sizes[i].height);
+		i++;
+	}
+
+	/* Find number of columns resulting in the largest scale */
+	clutter_actor_get_size(CLUTTER_ACTOR(inContainer), &width, &height);
+
+	bestColumns=bestRows=1;
+	bestScale=-1.0f;
+	for(columns=1; columns<=numberChildren; columns++)
+	{
+		rows=(numberChildren+columns-1)/columns;
+
+		scale=G_MAXFLOAT;
+		totalHeight=0.0f;
+		for(i=0; i<numberChildren; i+=columns)
+		{
+			_xfdashboard_scaled_table_layout_get_row_size(sizes, numberChildren, i, columns, &rowWidth, &rowHeight);
+			totalHeight+=rowHeight;
+			if(rowWidth>0.0f)
+			{
+				scale=MIN(scale, (width-((MIN(columns, numberChildren-i)+1)*priv->columnSpacing))/rowWidth);
+			}
+		}
+		if(totalHeight>0.0f) scale=MIN(scale, (height-((rows+1)*priv->rowSpacing))/totalHeight);
+
+		/* Do not scale hidden children or if there is no space left */
+		if(scale==G_MAXFLOAT) scale=0.0f;
+		scale=MAX(scale, 0.0f);
+		if(priv->preventUpscaling) scale=MIN(scale, 1.0f);
+
+		if(scale>bestScale)
+		{
+			bestScale=scale;
+			bestColumns=columns;
+			bestRows=rows;
+		}
+	}
+
+	/* Determine top position of first row */
+	totalHeight=(bestRows-1)*priv->rowSpacing;
+	for(i=0; i<numberChildren; i+=bestColumns)
+	{
+		_xfdashboard_scaled_table_layout_get_row_size(sizes, numberChildren, i, bestColumns, &rowWidth, &rowHeight);
+		totalHeight+=rowHeight*bestScale;
+	}
+
+	/* Allocate children row by row */
+	x=rowHeight=0.0f;
+	y=(height-totalHeight)/2.0f;
+	i=0;
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(inContainer));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		ClutterActorBox						childAllocation;
+		gboolean							fixedPosition;
+		gfloat								fixedX, fixedY;
+		gfloat								childWidth, childHeight;
+
+		if(!clutter_actor_is_visible(child)) continue;
+
+		/* Set up for next row */
+		if((i % bestColumns)==0)
+		{
+			if(i>0) y+=(rowHeight*bestScale)+priv->rowSpacing;
+
+			_xfdashboard_scaled_table_layout_get_row_size(sizes, numberChildren, i, bestColumns, &rowWidth, &rowHeight);
+			rowWidth=(rowWidth*bestScale)+((MIN(bestColumns, numberChildren-i)-1)*priv->columnSpacing);
+			x=(width-rowWidth)/2.0f;
+		}
+
+		childWidth=sizes[i].width*bestScale;
+		childHeight=sizes[i].height*bestScale;
+
+		/* Set new allocation of child but respect fixed position of actor */
+		g_object_get(child,
+						"fixed-position-set", &fixedPosition,
+						"fixed-x", &fixedX,
+						"fixed-y", &fixedY,
+						NULL);
+
+		childAllocation.x1=ceil(fixedPosition ? fixedX : x);
+		childAllocation.y1=ceil(fixedPosition ? fixedY : y+(((rowHeight*bestScale)-childHeight)/2.0f));
+		childAllocation.x2=ceil(childAllocation.x1+childWidth);
+		childAllocation.y2=ceil(childAllocation.y1+childHeight);
+
+		clutter_actor_allocate(child, &childAllocation, inFlags);
+
+		/* Set up for next child */
+		x+=childWidth+priv->columnSpacing;
+		i++;
+	}
+
+	g_free(sizes);
+
+	/* Update number of rows and columns used */
+	if(priv->rows!=bestRows)
+	{
+		priv->rows=bestRows;
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardScaledTableLayoutProperties[PROP_ROWS]);
+	}
+
+	if(priv->columns!=bestColumns)
+	{
+		priv->columns=bestColumns;
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardScaledTableLayoutProperties[PROP_COLUMNS]);
+	}
+}
+
 /* Re-layout and allocate children of container we manage */
 static void _xfdashboard_scaled_table_layout_allocate(ClutterLayoutManager *self,
 														ClutterContainer *inContainer,
@@ -271,6 +449,13 @@ static void _xfdashboard_scaled_table_layout_allocate(ClutterLayoutManager *self
 	g_return_if_fail(CLUTTER_IS_CONTAINER(inContainer));
 
 	priv=XFDASHBOARD_SCALED_TABLE_LAYOUT(self)->priv;
+
+	/* Use other layout if children should be centered */
+	if(priv->centerChildren)
+	{
+		_xfdashboard_scaled_table_layout_allocate_centered(XFDASHBOARD_SCALED_TABLE_LAYOUT(self), inContainer, inFlags);
+		return;
+	}
 
 	/* Get size of container holding children to layout and
 	 * determine size of a cell
@@ -443,6 +628,10 @@ static void _xfdashboard_scaled_table_layout_set_property(GObject *inObject,
 			xfdashboard_scaled_table_layout_set_prevent_upscaling(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_CENTER_CHILDREN:
+			xfdashboard_scaled_table_layout_set_center_children(self, g_value_get_boolean(inValue));
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -472,6 +661,10 @@ static void _xfdashboard_scaled_table_layout_get_property(GObject *inObject,
 
 		case PROP_PREVENT_UPSCALING:
 			g_value_set_boolean(outValue, self->priv->preventUpscaling);
+			break;
+
+		case PROP_CENTER_CHILDREN:
+			g_value_set_boolean(outValue, self->priv->centerChildren);
 			break;
 
 		case PROP_NUMBER_CHILDREN:
@@ -542,6 +735,13 @@ static void xfdashboard_scaled_table_layout_class_init(XfdashboardScaledTableLay
 								FALSE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardScaledTableLayoutProperties[PROP_CENTER_CHILDREN]=
+		g_param_spec_boolean("center-children",
+								"Center children",
+								"Whether children should be packed around the center and be as large as possible",
+								FALSE,
+								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	XfdashboardScaledTableLayoutProperties[PROP_NUMBER_CHILDREN]=
 		g_param_spec_int("number-children",
 								"Number children",
@@ -586,6 +786,7 @@ static void xfdashboard_scaled_table_layout_init(XfdashboardScaledTableLayout *s
 	priv->columnSpacing=0.0f;
 	priv->relativeScale=FALSE;
 	priv->preventUpscaling=FALSE;
+	priv->centerChildren=FALSE;
 
 	priv->rows=0;
 	priv->columns=0;
@@ -760,6 +961,34 @@ void xfdashboard_scaled_table_layout_set_column_spacing(XfdashboardScaledTableLa
 		/* Set new value and notify about property change */
 		priv->columnSpacing=inSpacing;
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardScaledTableLayoutProperties[PROP_COLUMN_SPACING]);
+
+		/* Notify for upcoming layout changes */
+		clutter_layout_manager_layout_changed(CLUTTER_LAYOUT_MANAGER(self));
+	}
+}
+
+/* Get/set flag to center children */
+gboolean xfdashboard_scaled_table_layout_get_center_children(XfdashboardScaledTableLayout *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_SCALED_TABLE_LAYOUT(self), FALSE);
+
+	return(self->priv->centerChildren);
+}
+
+void xfdashboard_scaled_table_layout_set_center_children(XfdashboardScaledTableLayout *self, gboolean inCenterChildren)
+{
+	XfdashboardScaledTableLayoutPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_SCALED_TABLE_LAYOUT(self));
+
+	priv=self->priv;
+
+	/* Set new value if changed */
+	if(priv->centerChildren!=inCenterChildren)
+	{
+		/* Set new value and notify about property change */
+		priv->centerChildren=inCenterChildren;
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardScaledTableLayoutProperties[PROP_CENTER_CHILDREN]);
 
 		/* Notify for upcoming layout changes */
 		clutter_layout_manager_layout_changed(CLUTTER_LAYOUT_MANAGER(self));
