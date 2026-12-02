@@ -114,6 +114,7 @@ XfdashboardApplicationsView
 {
 	view-icon: "view-list-symbolic";
 	spacing: 8.0;
+	list-width: 640.0;
 }
 
 XfdashboardSearchView

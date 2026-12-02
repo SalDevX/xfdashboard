@@ -56,6 +56,7 @@ struct _XfdashboardApplicationsViewPrivate
 	/* Properties related */
 	XfdashboardViewMode					viewMode;
 	gfloat								spacing;
+	gfloat								listWidth;
 	gchar								*parentMenuIcon;
 	gchar								*formatTitleOnly;
 	gchar								*formatTitleDescription;
@@ -84,6 +85,7 @@ enum
 
 	PROP_VIEW_MODE,
 	PROP_SPACING,
+	PROP_LIST_WIDTH,
 
 	PROP_PARENT_MENU_ICON,
 	PROP_FORMAT_TITLE_ONLY,
@@ -112,13 +114,20 @@ static void _xfdashboard_applications_view_setup_actor_for_view_mode(Xfdashboard
 
 	priv=self->priv;
 
-	/* In list mode just fill all available space and align to top-left corner */
+	/* In list mode fill all available space and align to top-left corner,
+	 * or use a column of fixed width in the center if a list width is set.
+	 */
 	if(priv->viewMode==XFDASHBOARD_VIEW_MODE_LIST)
 	{
 		clutter_actor_set_x_expand(inActor, TRUE);
 		clutter_actor_set_y_expand(inActor, TRUE);
-		clutter_actor_set_x_align(inActor, CLUTTER_ACTOR_ALIGN_FILL);
 		clutter_actor_set_y_align(inActor, CLUTTER_ACTOR_ALIGN_FILL);
+		if(priv->listWidth>0.0f)
+		{
+			clutter_actor_set_width(inActor, priv->listWidth);
+			clutter_actor_set_x_align(inActor, CLUTTER_ACTOR_ALIGN_CENTER);
+		}
+			else clutter_actor_set_x_align(inActor, CLUTTER_ACTOR_ALIGN_FILL);
 
 		if(XFDASHBOARD_IS_STYLABLE(inActor)) xfdashboard_stylable_add_class(XFDASHBOARD_STYLABLE(inActor), "view-mode-list");
 	}
@@ -1417,6 +1426,10 @@ static void _xfdashboard_applications_view_set_property(GObject *inObject,
 			xfdashboard_applications_view_set_spacing(self, g_value_get_float(inValue));
 			break;
 
+		case PROP_LIST_WIDTH:
+			xfdashboard_applications_view_set_list_width(self, g_value_get_float(inValue));
+			break;
+
 		case PROP_PARENT_MENU_ICON:
 			xfdashboard_applications_view_set_parent_menu_icon(self, g_value_get_string(inValue));
 			break;
@@ -1458,6 +1471,10 @@ static void _xfdashboard_applications_view_get_property(GObject *inObject,
 
 		case PROP_SPACING:
 			g_value_set_float(outValue, priv->spacing);
+			break;
+
+		case PROP_LIST_WIDTH:
+			g_value_set_float(outValue, priv->listWidth);
 			break;
 
 		case PROP_PARENT_MENU_ICON:
@@ -1513,6 +1530,14 @@ static void xfdashboard_applications_view_class_init(XfdashboardApplicationsView
 							0.0f,
 							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardApplicationsViewProperties[PROP_LIST_WIDTH]=
+		g_param_spec_float("list-width",
+							"List width",
+							"Width of the centered column in list mode. Zero fills the whole view",
+							0.0f, G_MAXFLOAT,
+							0.0f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	XfdashboardApplicationsViewProperties[PROP_PARENT_MENU_ICON]=
 		g_param_spec_string("parent-menu-icon",
 								"Parent menu icon",
@@ -1546,6 +1571,7 @@ static void xfdashboard_applications_view_class_init(XfdashboardApplicationsView
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_VIEW_MODE]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_SPACING]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_LIST_WIDTH]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_PARENT_MENU_ICON]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_FORMAT_TITLE_ONLY]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardApplicationsViewProperties[PROP_FORMAT_TITLE_DESCRIPTION]);
@@ -1567,6 +1593,7 @@ static void xfdashboard_applications_view_init(XfdashboardApplicationsView *self
 	priv->currentRootMenuElement=NULL;
 	priv->viewMode=-1;
 	priv->spacing=0.0f;
+	priv->listWidth=0.0f;
 	priv->parentMenuIcon=NULL;
 	priv->formatTitleOnly=g_strdup("%s");
 	priv->formatTitleDescription=g_strdup("%s\n%s");
@@ -1705,6 +1732,37 @@ void xfdashboard_applications_view_set_spacing(XfdashboardApplicationsView *self
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardApplicationsViewProperties[PROP_SPACING]);
+	}
+}
+
+/* Get/set width of centered column in list mode */
+gfloat xfdashboard_applications_view_get_list_width(XfdashboardApplicationsView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_APPLICATIONS_VIEW(self), 0.0f);
+
+	return(self->priv->listWidth);
+}
+
+void xfdashboard_applications_view_set_list_width(XfdashboardApplicationsView *self, const gfloat inWidth)
+{
+	XfdashboardApplicationsViewPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_APPLICATIONS_VIEW(self));
+	g_return_if_fail(inWidth>=0.0f);
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->listWidth!=inWidth)
+	{
+		/* Set value */
+		priv->listWidth=inWidth;
+
+		/* Update view only if view mode is list which uses this width */
+		if(priv->viewMode==XFDASHBOARD_VIEW_MODE_LIST) _xfdashboard_applications_view_on_filter_changed(self, NULL);
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardApplicationsViewProperties[PROP_LIST_WIDTH]);
 	}
 }
 

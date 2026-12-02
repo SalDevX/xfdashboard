@@ -69,6 +69,9 @@ void xfdashboard_applications_view_set_view_mode(XfdashboardApplicationsView *se
 gfloat xfdashboard_applications_view_get_spacing(XfdashboardApplicationsView *self);
 void xfdashboard_applications_view_set_spacing(XfdashboardApplicationsView *self, const gfloat inSpacing);
 
+gfloat xfdashboard_applications_view_get_list_width(XfdashboardApplicationsView *self);
+void xfdashboard_applications_view_set_list_width(XfdashboardApplicationsView *self, const gfloat inWidth);
+
 const gchar* xfdashboard_applications_view_get_parent_menu_icon(XfdashboardApplicationsView *self);
 void xfdashboard_applications_view_set_parent_menu_icon(XfdashboardApplicationsView *self, const gchar *inIconName);
 
