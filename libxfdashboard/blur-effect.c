@@ -28,6 +28,8 @@
 
 
 /* Define this class in GObject system */
+#define MAX_ITERATIONS		5
+
 struct _XfdashboardBlurEffectPrivate
 {
 	/* Properties related */
@@ -36,11 +38,28 @@ struct _XfdashboardBlurEffectPrivate
 	gfloat				strength;
 
 	/* Instance related */
-	CoglPipeline		*pipeline;
-	gint				pixelStepUniform;
-	gint				radiusUniform;
+	CoglHandle			texture;						/* Actor drawn by offscreen effect, not referenced */
 	gint				textureWidth;
 	gint				textureHeight;
+
+	gint				iterations;
+	gfloat				offset;
+
+	/* Levels are halved in size, index 0 is not used. Passes up use their
+	 * own textures, as Cogl must not see two framebuffers which depend on
+	 * each other.
+	 */
+	CoglTexture			*levelTexture[MAX_ITERATIONS+1];
+	CoglFramebuffer		*levelFramebuffer[MAX_ITERATIONS+1];
+	CoglTexture			*upTexture[MAX_ITERATIONS+1];
+	CoglFramebuffer		*upFramebuffer[MAX_ITERATIONS+1];
+	gint				levelWidth[MAX_ITERATIONS+1];
+	gint				levelHeight[MAX_ITERATIONS+1];
+
+	CoglPipeline		*downPipeline[MAX_ITERATIONS+1];
+	CoglPipeline		*upPipeline[MAX_ITERATIONS+1];
+	CoglPipeline		*plainPipeline;
+	CoglPipeline		*finalPipeline;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE(XfdashboardBlurEffect,
@@ -66,42 +85,212 @@ static GParamSpec* XfdashboardBlurEffectProperties[PROP_LAST]={ 0, };
 #define DEFAULT_RADIUS		14.0f
 #define DEFAULT_DIM			0.35f
 
-/* Samples are spread over a disc in a spiral (golden angle), weighted
- * so that samples near the center count more. This gives a soft blur
- * with few samples and without the ghost images of a coarse grid.
+/* Dual Kawase blur: the image is halved in size a few times and then
+ * doubled again, sampling around each pixel at every step. Most of the
+ * work is done on small images, and the result is smooth and wide.
+ * "half_pixel" is half a pixel of the target image, times the offset.
  */
 static const gchar *_xfdashboard_blur_effect_glsl_declarations=
-	"uniform vec2 pixel_step;\n"
-	"uniform float radius;\n";
+	"uniform vec2 half_pixel;\n";
 
-static const gchar *_xfdashboard_blur_effect_glsl_shader=
-	"  vec4 sum=vec4(0.0);\n"
-	"  float weightSum=0.0;\n"
-	"  for(int i=0; i<40; i++)\n"
-	"  {\n"
-	"    float fi=float(i);\n"
-	"    float r=sqrt((fi+0.5)/40.0);\n"
-	"    float a=fi*2.39996323;\n"
-	"    float w=exp(-2.0*r*r);\n"
-	"    vec2 offset=vec2(cos(a), sin(a))*r*radius*pixel_step;\n"
-	"    sum+=texture2D(cogl_sampler, cogl_tex_coord.st+offset)*w;\n"
-	"    weightSum+=w;\n"
-	"  }\n"
-	"  cogl_texel=sum/weightSum;\n";
+static const gchar *_xfdashboard_blur_effect_glsl_down=
+	"  vec2 uv=cogl_tex_coord.st;\n"
+	"  vec4 sum=texture2D(cogl_sampler, uv)*4.0;\n"
+	"  sum+=texture2D(cogl_sampler, uv-half_pixel);\n"
+	"  sum+=texture2D(cogl_sampler, uv+half_pixel);\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(half_pixel.x, -half_pixel.y));\n"
+	"  sum+=texture2D(cogl_sampler, uv-vec2(half_pixel.x, -half_pixel.y));\n"
+	"  cogl_texel=sum/8.0;\n";
 
-static CoglPipeline		*_xfdashboard_blur_effect_base_pipeline=NULL;
+static const gchar *_xfdashboard_blur_effect_glsl_up=
+	"  vec2 uv=cogl_tex_coord.st;\n"
+	"  vec4 sum=texture2D(cogl_sampler, uv+vec2(-half_pixel.x*2.0, 0.0));\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(-half_pixel.x, half_pixel.y))*2.0;\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(0.0, half_pixel.y*2.0));\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(half_pixel.x, half_pixel.y))*2.0;\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(half_pixel.x*2.0, 0.0));\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(half_pixel.x, -half_pixel.y))*2.0;\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(0.0, -half_pixel.y*2.0));\n"
+	"  sum+=texture2D(cogl_sampler, uv+vec2(-half_pixel.x, -half_pixel.y))*2.0;\n"
+	"  cogl_texel=sum/12.0;\n";
 
-/* Update radius uniform from current radius and strength */
+static CoglPipeline		*_xfdashboard_blur_effect_base_down_pipeline=NULL;
+static CoglPipeline		*_xfdashboard_blur_effect_base_up_pipeline=NULL;
+static CoglPipeline		*_xfdashboard_blur_effect_base_plain_pipeline=NULL;
+static CoglPipeline		*_xfdashboard_blur_effect_base_final_pipeline=NULL;
+
+static const gchar *_xfdashboard_blur_effect_glsl_final_declarations=
+	"uniform vec2 half_pixel;\n"
+	"uniform vec4 final_color;\n";
+
+/* Create base pipeline for one pass */
+static CoglPipeline* _xfdashboard_blur_effect_create_base_pipeline(CoglContext *inContext,
+																	const gchar *inShader)
+{
+	CoglPipeline			*pipeline;
+	CoglSnippet				*snippet;
+
+	pipeline=cogl_pipeline_new(inContext);
+
+	if(inShader)
+	{
+		snippet=cogl_snippet_new(COGL_SNIPPET_HOOK_TEXTURE_LOOKUP,
+									_xfdashboard_blur_effect_glsl_declarations,
+									NULL);
+		cogl_snippet_set_replace(snippet, inShader);
+		cogl_pipeline_add_layer_snippet(pipeline, 0, snippet);
+		cogl_object_unref(snippet);
+	}
+
+	cogl_pipeline_set_layer_null_texture(pipeline, 0, COGL_TEXTURE_TYPE_2D);
+	cogl_pipeline_set_layer_wrap_mode(pipeline, 0, COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE);
+	cogl_pipeline_set_layer_filters(pipeline, 0, COGL_PIPELINE_FILTER_LINEAR, COGL_PIPELINE_FILTER_LINEAR);
+
+	return(pipeline);
+}
+
+/* Find number of passes and offset for radius. The blur reaches about
+ * offset*2^iterations pixels.
+ */
 static void _xfdashboard_blur_effect_update_radius(XfdashboardBlurEffect *self)
 {
 	XfdashboardBlurEffectPrivate	*priv;
+	gint							iterations;
 
 	priv=self->priv;
 
-	if(priv->pipeline && priv->radiusUniform>-1)
+	iterations=1;
+	while(iterations<MAX_ITERATIONS && (2.0f*(1<<iterations))<priv->radius) iterations++;
+
+	priv->iterations=iterations;
+	priv->offset=CLAMP(priv->radius/(1<<iterations), 1.0f, 4.0f);
+}
+
+/* Release textures of all levels */
+static void _xfdashboard_blur_effect_free_levels(XfdashboardBlurEffect *self)
+{
+	XfdashboardBlurEffectPrivate	*priv;
+	gint							i;
+
+	priv=self->priv;
+
+	for(i=1; i<=MAX_ITERATIONS; i++)
 	{
-		cogl_pipeline_set_uniform_1f(priv->pipeline, priv->radiusUniform, priv->radius*priv->strength);
+		if(priv->levelFramebuffer[i])
+		{
+			cogl_object_unref(priv->levelFramebuffer[i]);
+			priv->levelFramebuffer[i]=NULL;
+		}
+
+		if(priv->levelTexture[i])
+		{
+			cogl_object_unref(priv->levelTexture[i]);
+			priv->levelTexture[i]=NULL;
+		}
+
+		if(priv->upFramebuffer[i])
+		{
+			cogl_object_unref(priv->upFramebuffer[i]);
+			priv->upFramebuffer[i]=NULL;
+		}
+
+		if(priv->upTexture[i])
+		{
+			cogl_object_unref(priv->upTexture[i]);
+			priv->upTexture[i]=NULL;
+		}
+
+		priv->levelWidth[i]=0;
+		priv->levelHeight[i]=0;
 	}
+}
+
+/* Create texture and framebuffer of one level */
+static gboolean _xfdashboard_blur_effect_create_level(CoglContext *inContext,
+														gint inWidth,
+														gint inHeight,
+														CoglTexture **outTexture,
+														CoglFramebuffer **outFramebuffer)
+{
+	CoglError						*error;
+
+	if(*outFramebuffer) cogl_object_unref(*outFramebuffer);
+	if(*outTexture) cogl_object_unref(*outTexture);
+
+	*outTexture=COGL_TEXTURE(cogl_texture_2d_new_with_size(inContext, inWidth, inHeight));
+	*outFramebuffer=COGL_FRAMEBUFFER(cogl_offscreen_new_with_texture(*outTexture));
+
+	error=NULL;
+	if(!cogl_framebuffer_allocate(*outFramebuffer, &error))
+	{
+		g_warning("Unable to use the blur effect: %s", error ? error->message : "unknown error");
+		if(error) cogl_error_free(error);
+		return(FALSE);
+	}
+
+	cogl_framebuffer_orthographic(*outFramebuffer, 0, 0, inWidth, inHeight, -1, 1);
+	return(TRUE);
+}
+
+/* Make sure all levels have a texture of the right size */
+static gboolean _xfdashboard_blur_effect_ensure_levels(XfdashboardBlurEffect *self)
+{
+	XfdashboardBlurEffectPrivate	*priv;
+	CoglContext						*context;
+	gint							i;
+	gint							width, height;
+
+	priv=self->priv;
+	context=clutter_backend_get_cogl_context(clutter_get_default_backend());
+
+	for(i=1; i<=priv->iterations; i++)
+	{
+		width=MAX(1, priv->textureWidth>>i);
+		height=MAX(1, priv->textureHeight>>i);
+		if(priv->levelTexture[i] &&
+			priv->levelWidth[i]==width &&
+			priv->levelHeight[i]==height)
+		{
+			continue;
+		}
+
+		/* The smallest level is only drawn into on the way down */
+		if(!_xfdashboard_blur_effect_create_level(context, width, height, &priv->levelTexture[i], &priv->levelFramebuffer[i]) ||
+			(i<MAX_ITERATIONS && !_xfdashboard_blur_effect_create_level(context, width, height, &priv->upTexture[i], &priv->upFramebuffer[i])))
+		{
+			_xfdashboard_blur_effect_free_levels(self);
+			return(FALSE);
+		}
+
+		priv->levelWidth[i]=width;
+		priv->levelHeight[i]=height;
+	}
+
+	return(TRUE);
+}
+
+/* Run one pass from a texture into a framebuffer */
+static void _xfdashboard_blur_effect_draw_pass(CoglFramebuffer *inFramebuffer,
+												CoglPipeline *inPipeline,
+												CoglHandle inTexture,
+												gfloat inWidth,
+												gfloat inHeight,
+												gfloat inOffset)
+{
+	gfloat							halfPixel[2];
+	gint							location;
+
+	halfPixel[0]=(0.5f/inWidth)*inOffset;
+	halfPixel[1]=(0.5f/inHeight)*inOffset;
+
+	cogl_pipeline_set_layer_texture(inPipeline, 0, inTexture);
+	location=cogl_pipeline_get_uniform_location(inPipeline, "half_pixel");
+	if(location>-1) cogl_pipeline_set_uniform_float(inPipeline, location, 2, 1, halfPixel);
+
+	cogl_framebuffer_draw_textured_rectangle(inFramebuffer,
+												inPipeline,
+												0, 0, inWidth, inHeight,
+												0, 0, 1, 1);
 }
 
 /* IMPLEMENTATION: ClutterEffect */
@@ -112,7 +301,6 @@ static gboolean _xfdashboard_blur_effect_pre_paint(ClutterEffect *inEffect)
 	XfdashboardBlurEffect			*self;
 	XfdashboardBlurEffectPrivate	*priv;
 	ClutterEffectClass				*parentClass;
-	CoglHandle						texture;
 
 	g_return_val_if_fail(XFDASHBOARD_IS_BLUR_EFFECT(inEffect), FALSE);
 
@@ -120,9 +308,10 @@ static gboolean _xfdashboard_blur_effect_pre_paint(ClutterEffect *inEffect)
 	priv=self->priv;
 
 	/* Shaders are needed. If they are not available disable this effect. */
-	if(!clutter_feature_available(CLUTTER_FEATURE_SHADERS_GLSL))
+	if(!clutter_feature_available(CLUTTER_FEATURE_SHADERS_GLSL) ||
+		!clutter_feature_available(CLUTTER_FEATURE_OFFSCREEN))
 	{
-		g_warning("Unable to use the blur effect: GLSL shaders are not available");
+		g_warning("Unable to use the blur effect: GLSL shaders or offscreen drawing are not available");
 		clutter_actor_meta_set_enabled(CLUTTER_ACTOR_META(self), FALSE);
 		return(FALSE);
 	}
@@ -131,50 +320,105 @@ static gboolean _xfdashboard_blur_effect_pre_paint(ClutterEffect *inEffect)
 	parentClass=CLUTTER_EFFECT_CLASS(xfdashboard_blur_effect_parent_class);
 	if(!parentClass->pre_paint(inEffect)) return(FALSE);
 
-	texture=clutter_offscreen_effect_get_texture(CLUTTER_OFFSCREEN_EFFECT(self));
-	if(!texture) return(FALSE);
+	priv->texture=clutter_offscreen_effect_get_texture(CLUTTER_OFFSCREEN_EFFECT(self));
+	if(!priv->texture) return(FALSE);
 
-	priv->textureWidth=cogl_texture_get_width(texture);
-	priv->textureHeight=cogl_texture_get_height(texture);
-
-	if(priv->pixelStepUniform>-1)
-	{
-		gfloat						pixelStep[2];
-
-		pixelStep[0]=1.0f/priv->textureWidth;
-		pixelStep[1]=1.0f/priv->textureHeight;
-		cogl_pipeline_set_uniform_float(priv->pipeline, priv->pixelStepUniform, 2, 1, pixelStep);
-	}
-
-	cogl_pipeline_set_layer_texture(priv->pipeline, 0, texture);
+	priv->textureWidth=cogl_texture_get_width(priv->texture);
+	priv->textureHeight=cogl_texture_get_height(priv->texture);
 
 	return(TRUE);
 }
 
-/* Draw the blurred texture */
+/* Draw the actor mixed with the blurred actor by strength */
 static void _xfdashboard_blur_effect_paint_target(ClutterOffscreenEffect *inEffect)
 {
 	XfdashboardBlurEffect			*self;
 	XfdashboardBlurEffectPrivate	*priv;
+	CoglFramebuffer					*framebuffer;
 	ClutterActor					*actor;
-	guint8							opacity;
-	guint8							brightness;
+	gfloat							opacity;
+	gfloat							brightness;
+	guint8							value, alpha;
+	gfloat							halfPixel[2];
+	gfloat							finalColor[4];
+	CoglColor						mix;
+	gint							location;
+	gint							i;
 
 	g_return_if_fail(XFDASHBOARD_IS_BLUR_EFFECT(inEffect));
 
 	self=XFDASHBOARD_BLUR_EFFECT(inEffect);
 	priv=self->priv;
 
+	if(!priv->texture) return;
+
+	framebuffer=cogl_get_draw_framebuffer();
+
 	/* Colors are premultiplied, so lower red, green and blue to dim */
 	actor=clutter_actor_meta_get_actor(CLUTTER_ACTOR_META(self));
-	opacity=clutter_actor_get_paint_opacity(actor);
-	brightness=(guint8)(opacity*(1.0f-(priv->dim*priv->strength)));
-	cogl_pipeline_set_color4ub(priv->pipeline, brightness, brightness, brightness, opacity);
+	opacity=clutter_actor_get_paint_opacity(actor)/255.0f;
+	brightness=1.0f-(priv->dim*priv->strength);
+	value=(guint8)(255.0f*opacity*brightness);
+	alpha=(guint8)(255.0f*opacity);
 
-	cogl_framebuffer_draw_rectangle(cogl_get_draw_framebuffer(),
-									priv->pipeline,
-									0, 0,
-									priv->textureWidth, priv->textureHeight);
+	/* Blur in passes. If that is not possible draw the actor sharp. */
+	if(!_xfdashboard_blur_effect_ensure_levels(self))
+	{
+		cogl_pipeline_set_color4ub(priv->plainPipeline, value, value, value, alpha);
+		cogl_pipeline_set_layer_texture(priv->plainPipeline, 0, priv->texture);
+		cogl_framebuffer_draw_textured_rectangle(framebuffer,
+													priv->plainPipeline,
+													0, 0, priv->textureWidth, priv->textureHeight,
+													0, 0, 1, 1);
+		return;
+	}
+
+	for(i=1; i<=priv->iterations; i++)
+	{
+		_xfdashboard_blur_effect_draw_pass(priv->levelFramebuffer[i],
+											priv->downPipeline[i],
+											i==1 ? priv->texture : priv->levelTexture[i-1],
+											priv->levelWidth[i],
+											priv->levelHeight[i],
+											priv->offset);
+	}
+
+	for(i=priv->iterations; i>1; i--)
+	{
+		_xfdashboard_blur_effect_draw_pass(priv->upFramebuffer[i-1],
+											priv->upPipeline[i-1],
+											i==priv->iterations ? priv->levelTexture[i] : priv->upTexture[i],
+											priv->levelWidth[i-1],
+											priv->levelHeight[i-1],
+											priv->offset);
+	}
+
+	/* Last pass up mixes the sharp actor (layer 0, dimmed by the primary
+	 * color) and the blurred actor (layer 1, dimmed in its shader). Mixing
+	 * in one step keeps the sharp actor from showing through where the
+	 * blurred one is partly transparent.
+	 */
+	cogl_pipeline_set_color4ub(priv->finalPipeline, value, value, value, alpha);
+	cogl_pipeline_set_layer_texture(priv->finalPipeline, 0, priv->texture);
+	cogl_pipeline_set_layer_texture(priv->finalPipeline, 1, priv->iterations==1 ? priv->levelTexture[1] : priv->upTexture[1]);
+
+	halfPixel[0]=(0.5f/priv->textureWidth)*priv->offset;
+	halfPixel[1]=(0.5f/priv->textureHeight)*priv->offset;
+	location=cogl_pipeline_get_uniform_location(priv->finalPipeline, "half_pixel");
+	if(location>-1) cogl_pipeline_set_uniform_float(priv->finalPipeline, location, 2, 1, halfPixel);
+
+	finalColor[0]=finalColor[1]=finalColor[2]=opacity*brightness;
+	finalColor[3]=opacity;
+	location=cogl_pipeline_get_uniform_location(priv->finalPipeline, "final_color");
+	if(location>-1) cogl_pipeline_set_uniform_float(priv->finalPipeline, location, 4, 1, finalColor);
+
+	cogl_color_init_from_4f(&mix, 0.0f, 0.0f, 0.0f, priv->strength);
+	cogl_pipeline_set_layer_combine_constant(priv->finalPipeline, 1, &mix);
+
+	cogl_framebuffer_draw_textured_rectangle(framebuffer,
+												priv->finalPipeline,
+												0, 0, priv->textureWidth, priv->textureHeight,
+												0, 0, 1, 1);
 }
 
 /* IMPLEMENTATION: GObject */
@@ -184,12 +428,36 @@ static void _xfdashboard_blur_effect_dispose(GObject *inObject)
 {
 	XfdashboardBlurEffect			*self=XFDASHBOARD_BLUR_EFFECT(inObject);
 	XfdashboardBlurEffectPrivate	*priv=self->priv;
+	gint							i;
 
 	/* Release allocated resources */
-	if(priv->pipeline)
+	_xfdashboard_blur_effect_free_levels(self);
+
+	for(i=0; i<=MAX_ITERATIONS; i++)
 	{
-		cogl_object_unref(priv->pipeline);
-		priv->pipeline=NULL;
+		if(priv->downPipeline[i])
+		{
+			cogl_object_unref(priv->downPipeline[i]);
+			priv->downPipeline[i]=NULL;
+		}
+
+		if(priv->upPipeline[i])
+		{
+			cogl_object_unref(priv->upPipeline[i]);
+			priv->upPipeline[i]=NULL;
+		}
+	}
+
+	if(priv->plainPipeline)
+	{
+		cogl_object_unref(priv->plainPipeline);
+		priv->plainPipeline=NULL;
+	}
+
+	if(priv->finalPipeline)
+	{
+		cogl_object_unref(priv->finalPipeline);
+		priv->finalPipeline=NULL;
 	}
 
 	/* Call parent's class dispose method */
@@ -305,6 +573,7 @@ static void xfdashboard_blur_effect_class_init(XfdashboardBlurEffectClass *klass
 static void xfdashboard_blur_effect_init(XfdashboardBlurEffect *self)
 {
 	XfdashboardBlurEffectPrivate	*priv;
+	gint							i;
 
 	priv=self->priv=xfdashboard_blur_effect_get_instance_private(self);
 
@@ -312,32 +581,70 @@ static void xfdashboard_blur_effect_init(XfdashboardBlurEffect *self)
 	priv->radius=DEFAULT_RADIUS;
 	priv->dim=DEFAULT_DIM;
 	priv->strength=1.0f;
+	priv->texture=NULL;
 	priv->textureWidth=0;
 	priv->textureHeight=0;
 
-	/* Set up pipeline once and copy it for each instance */
-	if(G_UNLIKELY(!_xfdashboard_blur_effect_base_pipeline))
+	/* Set up pipelines once and copy them for each instance */
+	if(G_UNLIKELY(!_xfdashboard_blur_effect_base_plain_pipeline))
 	{
 		CoglContext					*context;
-		CoglSnippet					*snippet;
 
 		context=clutter_backend_get_cogl_context(clutter_get_default_backend());
-		_xfdashboard_blur_effect_base_pipeline=cogl_pipeline_new(context);
 
-		snippet=cogl_snippet_new(COGL_SNIPPET_HOOK_TEXTURE_LOOKUP,
-									_xfdashboard_blur_effect_glsl_declarations,
-									NULL);
-		cogl_snippet_set_replace(snippet, _xfdashboard_blur_effect_glsl_shader);
-		cogl_pipeline_add_layer_snippet(_xfdashboard_blur_effect_base_pipeline, 0, snippet);
-		cogl_object_unref(snippet);
+		_xfdashboard_blur_effect_base_down_pipeline=_xfdashboard_blur_effect_create_base_pipeline(context, _xfdashboard_blur_effect_glsl_down);
+		_xfdashboard_blur_effect_base_up_pipeline=_xfdashboard_blur_effect_create_base_pipeline(context, _xfdashboard_blur_effect_glsl_up);
+		_xfdashboard_blur_effect_base_plain_pipeline=_xfdashboard_blur_effect_create_base_pipeline(context, NULL);
 
-		cogl_pipeline_set_layer_null_texture(_xfdashboard_blur_effect_base_pipeline, 0, COGL_TEXTURE_TYPE_2D);
-		cogl_pipeline_set_layer_wrap_mode(_xfdashboard_blur_effect_base_pipeline, 0, COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE);
+		/* Passes into the textures of each level replace their content */
+		cogl_pipeline_set_blend(_xfdashboard_blur_effect_base_down_pipeline, "RGBA = ADD(SRC_COLOR, 0)", NULL);
+
+		/* Last pass up: layer 0 is the sharp actor, layer 1 the blurred one */
+		{
+			CoglSnippet				*snippet;
+			gchar					*shader;
+
+			_xfdashboard_blur_effect_base_final_pipeline=_xfdashboard_blur_effect_create_base_pipeline(context, NULL);
+			cogl_pipeline_set_layer_null_texture(_xfdashboard_blur_effect_base_final_pipeline, 1, COGL_TEXTURE_TYPE_2D);
+			cogl_pipeline_set_layer_wrap_mode(_xfdashboard_blur_effect_base_final_pipeline, 1, COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE);
+			cogl_pipeline_set_layer_filters(_xfdashboard_blur_effect_base_final_pipeline, 1, COGL_PIPELINE_FILTER_LINEAR, COGL_PIPELINE_FILTER_LINEAR);
+
+			shader=g_strconcat(_xfdashboard_blur_effect_glsl_up, "  cogl_texel*=final_color;\n", NULL);
+			snippet=cogl_snippet_new(COGL_SNIPPET_HOOK_TEXTURE_LOOKUP,
+										_xfdashboard_blur_effect_glsl_final_declarations,
+										NULL);
+			cogl_snippet_set_replace(snippet, shader);
+			cogl_pipeline_add_layer_snippet(_xfdashboard_blur_effect_base_final_pipeline, 1, snippet);
+			cogl_object_unref(snippet);
+			g_free(shader);
+
+			if(!cogl_pipeline_set_layer_combine(_xfdashboard_blur_effect_base_final_pipeline,
+												1,
+												"RGBA = INTERPOLATE(TEXTURE, PREVIOUS, CONSTANT[A])",
+												NULL))
+			{
+				g_warning("Unable to set up mixing of blur effect");
+			}
+		}
 	}
 
-	priv->pipeline=cogl_pipeline_copy(_xfdashboard_blur_effect_base_pipeline);
-	priv->pixelStepUniform=cogl_pipeline_get_uniform_location(priv->pipeline, "pixel_step");
-	priv->radiusUniform=cogl_pipeline_get_uniform_location(priv->pipeline, "radius");
+	for(i=0; i<=MAX_ITERATIONS; i++)
+	{
+		priv->levelTexture[i]=NULL;
+		priv->levelFramebuffer[i]=NULL;
+		priv->upTexture[i]=NULL;
+		priv->upFramebuffer[i]=NULL;
+		priv->levelWidth[i]=0;
+		priv->levelHeight[i]=0;
+
+		priv->downPipeline[i]=cogl_pipeline_copy(_xfdashboard_blur_effect_base_down_pipeline);
+
+		priv->upPipeline[i]=cogl_pipeline_copy(_xfdashboard_blur_effect_base_up_pipeline);
+		cogl_pipeline_set_blend(priv->upPipeline[i], "RGBA = ADD(SRC_COLOR, 0)", NULL);
+	}
+	priv->plainPipeline=cogl_pipeline_copy(_xfdashboard_blur_effect_base_plain_pipeline);
+	priv->finalPipeline=cogl_pipeline_copy(_xfdashboard_blur_effect_base_final_pipeline);
+
 	_xfdashboard_blur_effect_update_radius(self);
 }
 

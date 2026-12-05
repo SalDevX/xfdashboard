@@ -124,6 +124,7 @@ struct _XfdashboardWindowsViewPrivate
 	ClutterActor						*hoverPreviewSource;	/* Live window shown in preview */
 	ClutterActor						*hoverPreviewActor;		/* Preview at stage */
 	ClutterActor						*hoverPreviewBlurActor;	/* Stage interface with blur */
+	ClutterActor						*hoverPreviewBlurBackground;	/* Desktop background with blur */
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWindowsView,
@@ -1081,59 +1082,43 @@ static gboolean _xfdashboard_windows_view_hover_preview_is_animated(void)
 	return(xfdashboard_settings_get_enable_animations(xfdashboard_core_get_settings(NULL)));
 }
 
-/* Get blur effect at stage interface of this view, and create it if needed */
+/* Get blur effect at an actor, and create it if needed */
 static XfdashboardBlurEffect* _xfdashboard_windows_view_hover_preview_get_blur(XfdashboardWindowsView *self,
+																				ClutterActor *inActor,
 																				gboolean inCreate)
 {
-	XfdashboardWindowsViewPrivate		*priv;
 	ClutterEffect						*effect;
-	XfdashboardStageInterface			*stageInterface;
 
-	priv=self->priv;
-
-	if(!priv->hoverPreviewBlurActor && inCreate)
-	{
-		stageInterface=xfdashboard_get_stage_of_actor(CLUTTER_ACTOR(self));
-		if(!stageInterface) return(NULL);
-
-		priv->hoverPreviewBlurActor=CLUTTER_ACTOR(stageInterface);
-		g_object_add_weak_pointer(G_OBJECT(priv->hoverPreviewBlurActor), (gpointer*)&priv->hoverPreviewBlurActor);
-	}
-
-	if(!priv->hoverPreviewBlurActor) return(NULL);
-
-	effect=clutter_actor_get_effect(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_EFFECT);
+	effect=clutter_actor_get_effect(inActor, HOVER_PREVIEW_BLUR_EFFECT);
 	if(!effect && inCreate)
 	{
 		effect=xfdashboard_blur_effect_new();
 		xfdashboard_blur_effect_set_strength(XFDASHBOARD_BLUR_EFFECT(effect), 0.0f);
-		clutter_actor_add_effect_with_name(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_EFFECT, effect);
+		clutter_actor_add_effect_with_name(inActor, HOVER_PREVIEW_BLUR_EFFECT, effect);
 	}
 
-	if(effect && priv->hoverPreviewBlur!=xfdashboard_blur_effect_get_radius(XFDASHBOARD_BLUR_EFFECT(effect)))
+	if(effect && self->priv->hoverPreviewBlur!=xfdashboard_blur_effect_get_radius(XFDASHBOARD_BLUR_EFFECT(effect)))
 	{
-		xfdashboard_blur_effect_set_radius(XFDASHBOARD_BLUR_EFFECT(effect), priv->hoverPreviewBlur);
+		xfdashboard_blur_effect_set_radius(XFDASHBOARD_BLUR_EFFECT(effect), self->priv->hoverPreviewBlur);
 	}
 
 	return(effect ? XFDASHBOARD_BLUR_EFFECT(effect) : NULL);
 }
 
-/* Fade blur behind preview in or out */
-static void _xfdashboard_windows_view_hover_preview_set_blur(XfdashboardWindowsView *self,
-																gfloat inStrength,
-																gboolean inAnimate)
+/* Fade blur of an actor in or out */
+static void _xfdashboard_windows_view_hover_preview_set_actor_blur(XfdashboardWindowsView *self,
+																	ClutterActor *inActor,
+																	gfloat inStrength,
+																	gboolean inAnimate)
 {
-	XfdashboardWindowsViewPrivate		*priv;
 	XfdashboardBlurEffect				*effect;
 	ClutterTransition					*transition;
 	gfloat								strength;
 
-	priv=self->priv;
-
-	effect=_xfdashboard_windows_view_hover_preview_get_blur(self, inStrength>0.0f);
+	effect=_xfdashboard_windows_view_hover_preview_get_blur(self, inActor, inStrength>0.0f);
 	if(!effect) return;
 
-	clutter_actor_remove_transition(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_TRANSITION);
+	clutter_actor_remove_transition(inActor, HOVER_PREVIEW_BLUR_TRANSITION);
 
 	strength=xfdashboard_blur_effect_get_strength(effect);
 	if(!inAnimate || strength==inStrength || !_xfdashboard_windows_view_hover_preview_is_animated())
@@ -1147,8 +1132,71 @@ static void _xfdashboard_windows_view_hover_preview_set_blur(XfdashboardWindowsV
 	clutter_transition_set_to(transition, G_TYPE_FLOAT, inStrength);
 	clutter_timeline_set_duration(CLUTTER_TIMELINE(transition), HOVER_PREVIEW_DURATION);
 	clutter_timeline_set_progress_mode(CLUTTER_TIMELINE(transition), CLUTTER_EASE_OUT_CUBIC);
-	clutter_actor_add_transition(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_TRANSITION, transition);
+	clutter_actor_add_transition(inActor, HOVER_PREVIEW_BLUR_TRANSITION, transition);
 	g_object_unref(transition);
+}
+
+/* Find the stage interface of this view and the desktop background behind
+ * it. The background is drawn by a layer of the stage below all stage
+ * interfaces, so it needs its own blur.
+ */
+static void _xfdashboard_windows_view_hover_preview_find_blur_actors(XfdashboardWindowsView *self)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	XfdashboardStageInterface			*stageInterface;
+	ClutterActor						*stage;
+	ClutterActor						*child;
+
+	priv=self->priv;
+
+	if(!priv->hoverPreviewBlurActor)
+	{
+		stageInterface=xfdashboard_get_stage_of_actor(CLUTTER_ACTOR(self));
+		if(stageInterface)
+		{
+			priv->hoverPreviewBlurActor=CLUTTER_ACTOR(stageInterface);
+			g_object_add_weak_pointer(G_OBJECT(priv->hoverPreviewBlurActor), (gpointer*)&priv->hoverPreviewBlurActor);
+		}
+	}
+
+	if(!priv->hoverPreviewBlurBackground && priv->hoverPreviewBlurActor)
+	{
+		stage=clutter_actor_get_parent(priv->hoverPreviewBlurActor);
+		for(child=stage ? clutter_actor_get_first_child(stage) : NULL;
+			child && child!=priv->hoverPreviewBlurActor && !XFDASHBOARD_IS_STAGE_INTERFACE(child);
+			child=clutter_actor_get_next_sibling(child))
+		{
+			/* The image layer has content, the color layer has none */
+			if(clutter_actor_get_content(child))
+			{
+				priv->hoverPreviewBlurBackground=child;
+				g_object_add_weak_pointer(G_OBJECT(priv->hoverPreviewBlurBackground), (gpointer*)&priv->hoverPreviewBlurBackground);
+				break;
+			}
+		}
+	}
+}
+
+/* Fade blur behind preview in or out */
+static void _xfdashboard_windows_view_hover_preview_set_blur(XfdashboardWindowsView *self,
+																gfloat inStrength,
+																gboolean inAnimate)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+
+	priv=self->priv;
+
+	if(inStrength>0.0f) _xfdashboard_windows_view_hover_preview_find_blur_actors(self);
+
+	if(priv->hoverPreviewBlurBackground)
+	{
+		_xfdashboard_windows_view_hover_preview_set_actor_blur(self, priv->hoverPreviewBlurBackground, inStrength, inAnimate);
+	}
+
+	if(priv->hoverPreviewBlurActor)
+	{
+		_xfdashboard_windows_view_hover_preview_set_actor_blur(self, priv->hoverPreviewBlurActor, inStrength, inAnimate);
+	}
 }
 
 /* Preview has moved back to its window and can be removed */
@@ -1355,6 +1403,12 @@ static void _xfdashboard_windows_view_hover_preview_reset(XfdashboardWindowsView
 	{
 		g_object_remove_weak_pointer(G_OBJECT(priv->hoverPreviewBlurActor), (gpointer*)&priv->hoverPreviewBlurActor);
 		priv->hoverPreviewBlurActor=NULL;
+	}
+
+	if(priv->hoverPreviewBlurBackground)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(priv->hoverPreviewBlurBackground), (gpointer*)&priv->hoverPreviewBlurBackground);
+		priv->hoverPreviewBlurBackground=NULL;
 	}
 }
 
@@ -3472,6 +3526,7 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	priv->hoverPreviewSource=NULL;
 	priv->hoverPreviewActor=NULL;
 	priv->hoverPreviewBlurActor=NULL;
+	priv->hoverPreviewBlurBackground=NULL;
 	priv->selectedItem=NULL;
 	priv->isWindowsNumberShown=FALSE;
 	priv->isScrollEventChangingWorkspace=FALSE;

@@ -22,6 +22,9 @@
  * 
  */
 
+#define COGL_ENABLE_EXPERIMENTAL_API
+#define CLUTTER_ENABLE_EXPERIMENTAL_API
+
 #include <libxfdashboard/live-workspace.h>
 
 #include <glib/gi18n-lib.h>
@@ -982,6 +985,33 @@ static void _xfdashboard_live_workspace_allocate(ClutterActor *self,
 		}
 }
 
+/* Paint actor. Clutter sets the clip of an actor at the framebuffer of
+ * the stage, so it is lost when an effect (like a blur) draws the actor
+ * into a texture. Windows larger than the monitor then show outside the
+ * workspace. Set the clip again at the framebuffer drawn into.
+ */
+static void _xfdashboard_live_workspace_paint(ClutterActor *inActor)
+{
+	ClutterActorClass			*parentClass;
+	CoglFramebuffer				*framebuffer;
+	gfloat						x, y, width, height;
+	gboolean					hasClip;
+
+	parentClass=CLUTTER_ACTOR_CLASS(xfdashboard_live_workspace_parent_class);
+
+	hasClip=clutter_actor_has_clip(inActor);
+	framebuffer=cogl_get_draw_framebuffer();
+	if(hasClip)
+	{
+		clutter_actor_get_clip(inActor, &x, &y, &width, &height);
+		cogl_framebuffer_push_rectangle_clip(framebuffer, x, y, x+width, y+height);
+	}
+
+	if(parentClass->paint) parentClass->paint(inActor);
+
+	if(hasClip) cogl_framebuffer_pop_clip(framebuffer);
+}
+
 /* IMPLEMENTATION: GObject */
 
 /* Dispose this object */
@@ -1129,6 +1159,7 @@ static void xfdashboard_live_workspace_class_init(XfdashboardLiveWorkspaceClass 
 	clutterActorClass->get_preferred_width=_xfdashboard_live_workspace_get_preferred_width;
 	clutterActorClass->get_preferred_height=_xfdashboard_live_workspace_get_preferred_height;
 	clutterActorClass->allocate=_xfdashboard_live_workspace_allocate;
+	clutterActorClass->paint=_xfdashboard_live_workspace_paint;
 
 	gobjectClass->dispose=_xfdashboard_live_workspace_dispose;
 	gobjectClass->set_property=_xfdashboard_live_workspace_set_property;
