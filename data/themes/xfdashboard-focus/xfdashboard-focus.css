@@ -150,9 +150,7 @@ XfdashboardWindowsView
 /* Window shown large in the center while the pointer rests on it */
 XfdashboardLiveWindowSimple.hover-preview
 {
-	background-type: outline;
-	outline-color: #5cc8b8c0;
-	outline-width: 2.0;
+	background-type: none;
 }
 
 XfdashboardApplicationsView
@@ -197,18 +195,19 @@ XfdashboardWindowsView XfdashboardLiveWindow
 	outline-width: 1.0;
 }
 
+/* No coloured frame on the selected window, its title shows the selection */
+XfdashboardWindowsView XfdashboardLiveWindow:selected
+{
+	background-type: outline;
+	outline-color: #ffffff20;
+	outline-width: 1.0;
+}
+
 XfdashboardWindowsView XfdashboardLiveWindow:hover
 {
 	background-type: outline;
 	outline-color: #ffffffb0;
 	outline-width: 2.0;
-}
-
-XfdashboardWindowsView XfdashboardLiveWindow:selected
-{
-	background-type: outline;
-	outline-color: #5cc8b8ff;
-	outline-width: 3.0;
 }
 
 XfdashboardLiveWindow XfdashboardButton.title,
