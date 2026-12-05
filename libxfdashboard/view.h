@@ -136,6 +136,12 @@ void xfdashboard_view_child_ensure_visible(XfdashboardView *self, ClutterActor *
 
 gboolean xfdashboard_view_has_focus(XfdashboardView *self);
 
+gfloat xfdashboard_view_get_background_blur(XfdashboardView *self);
+void xfdashboard_view_set_background_blur(XfdashboardView *self, const gfloat inRadius);
+
+gfloat xfdashboard_view_get_background_blur_dim(XfdashboardView *self);
+void xfdashboard_view_set_background_blur_dim(XfdashboardView *self, const gfloat inDim);
+
 G_END_DECLS
 
 #endif	/* __LIBXFDASHBOARD_VIEW__ */

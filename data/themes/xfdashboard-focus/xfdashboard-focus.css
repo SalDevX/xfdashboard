@@ -160,11 +160,15 @@ XfdashboardApplicationsView
 	view-icon: "view-list-symbolic";
 	spacing: 8.0;
 	list-width: 640.0;
+	background-blur: 20.0;
+	background-blur-dim: 0.25;
 }
 
 XfdashboardSearchView
 {
 	view-icon: "folder-saved-search-symbolic";
+	background-blur: 20.0;
+	background-blur-dim: 0.25;
 }
 
 /* Windows in the center */

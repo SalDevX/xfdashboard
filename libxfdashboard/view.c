@@ -33,6 +33,8 @@
 #include <libxfdashboard/viewpad.h>
 #include <libxfdashboard/core.h>
 #include <libxfdashboard/enums.h>
+#include <libxfdashboard/blur-effect.h>
+#include <libxfdashboard/stage-interface.h>
 
 
 /* Define this class in GObject system */
@@ -49,6 +51,12 @@ struct _XfdashboardViewPrivate
 	XfdashboardViewFitMode	fitMode;
 
 	gboolean				isEnabled;
+
+	gfloat					backgroundBlur;
+	gfloat					backgroundBlurDim;
+
+	/* Instance related */
+	ClutterActor			*backgroundActor;	/* Desktop background layer of stage */
 
 	/* Layout manager */
 	guint					signalChangedID;
@@ -70,6 +78,9 @@ enum
 	PROP_VIEW_FIT_MODE,
 
 	PROP_ENABLED,
+
+	PROP_BACKGROUND_BLUR,
+	PROP_BACKGROUND_BLUR_DIM,
 
 	PROP_LAST
 };
@@ -230,10 +241,120 @@ static void _xfdashboard_view_set_id(XfdashboardView *self, const gchar *inID)
 /* IMPLEMENTATION: GObject */
 
 /* Dispose this object */
+#define BACKGROUND_BLUR_EFFECT			"xfdashboard-view-background-blur"
+#define BACKGROUND_BLUR_DURATION		260
+
+/* Find the desktop background behind the stage interface of this view. It is
+ * drawn by a layer of the stage below all stage interfaces.
+ */
+static ClutterActor* _xfdashboard_view_find_background(XfdashboardView *self)
+{
+	XfdashboardViewPrivate			*priv;
+	XfdashboardStageInterface		*stageInterface;
+	ClutterActor					*stage;
+	ClutterActor					*child;
+
+	priv=self->priv;
+
+	if(priv->backgroundActor) return(priv->backgroundActor);
+
+	stageInterface=xfdashboard_get_stage_of_actor(CLUTTER_ACTOR(self));
+	stage=stageInterface ? clutter_actor_get_parent(CLUTTER_ACTOR(stageInterface)) : NULL;
+	for(child=stage ? clutter_actor_get_first_child(stage) : NULL;
+		child && child!=CLUTTER_ACTOR(stageInterface) && !XFDASHBOARD_IS_STAGE_INTERFACE(child);
+		child=clutter_actor_get_next_sibling(child))
+	{
+		/* The image layer has content, the color layer has none */
+		if(clutter_actor_get_content(child))
+		{
+			priv->backgroundActor=child;
+			g_object_add_weak_pointer(G_OBJECT(priv->backgroundActor), (gpointer*)&priv->backgroundActor);
+			break;
+		}
+	}
+
+	return(priv->backgroundActor);
+}
+
+/* Fade blur of desktop background in or out */
+static void _xfdashboard_view_set_background_blur(XfdashboardView *self, gfloat inStrength)
+{
+	XfdashboardViewPrivate			*priv;
+	ClutterActor					*background;
+	ClutterEffect					*effect;
+	ClutterTransition				*transition;
+	gfloat							strength;
+
+	priv=self->priv;
+
+	background=(inStrength>0.0f ? _xfdashboard_view_find_background(self) : priv->backgroundActor);
+	if(!background) return;
+
+	effect=clutter_actor_get_effect(background, BACKGROUND_BLUR_EFFECT);
+	if(!effect)
+	{
+		if(inStrength<=0.0f) return;
+
+		effect=xfdashboard_blur_effect_new();
+		xfdashboard_blur_effect_set_strength(XFDASHBOARD_BLUR_EFFECT(effect), 0.0f);
+		clutter_actor_add_effect_with_name(background, BACKGROUND_BLUR_EFFECT, effect);
+	}
+
+	if(inStrength>0.0f)
+	{
+		xfdashboard_blur_effect_set_radius(XFDASHBOARD_BLUR_EFFECT(effect), priv->backgroundBlur);
+		xfdashboard_blur_effect_set_dim(XFDASHBOARD_BLUR_EFFECT(effect), priv->backgroundBlurDim);
+	}
+
+	clutter_actor_remove_transition(background, BACKGROUND_BLUR_EFFECT);
+
+	strength=xfdashboard_blur_effect_get_strength(XFDASHBOARD_BLUR_EFFECT(effect));
+	if(strength==inStrength ||
+		!xfdashboard_settings_get_enable_animations(xfdashboard_core_get_settings(NULL)))
+	{
+		xfdashboard_blur_effect_set_strength(XFDASHBOARD_BLUR_EFFECT(effect), inStrength);
+		return;
+	}
+
+	transition=clutter_property_transition_new("@effects." BACKGROUND_BLUR_EFFECT ".strength");
+	clutter_transition_set_from(transition, G_TYPE_FLOAT, strength);
+	clutter_transition_set_to(transition, G_TYPE_FLOAT, inStrength);
+	clutter_timeline_set_duration(CLUTTER_TIMELINE(transition), BACKGROUND_BLUR_DURATION);
+	clutter_timeline_set_progress_mode(CLUTTER_TIMELINE(transition), CLUTTER_EASE_OUT_CUBIC);
+	clutter_actor_add_transition(background, BACKGROUND_BLUR_EFFECT, transition);
+	g_object_unref(transition);
+}
+
+/* View is shown (only the active view of a viewpad is mapped) */
+static void _xfdashboard_view_map(ClutterActor *inActor)
+{
+	XfdashboardView			*self=XFDASHBOARD_VIEW(inActor);
+
+	CLUTTER_ACTOR_CLASS(xfdashboard_view_parent_class)->map(inActor);
+
+	if(self->priv->backgroundBlur>0.0f) _xfdashboard_view_set_background_blur(self, 1.0f);
+}
+
+/* View is hidden */
+static void _xfdashboard_view_unmap(ClutterActor *inActor)
+{
+	XfdashboardView			*self=XFDASHBOARD_VIEW(inActor);
+
+	_xfdashboard_view_set_background_blur(self, 0.0f);
+
+	CLUTTER_ACTOR_CLASS(xfdashboard_view_parent_class)->unmap(inActor);
+}
+
 static void _xfdashboard_view_dispose(GObject *inObject)
 {
 	XfdashboardView			*self=XFDASHBOARD_VIEW(inObject);
 	XfdashboardViewPrivate	*priv=self->priv;
+
+	if(priv->backgroundActor)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(priv->backgroundActor), (gpointer*)&priv->backgroundActor);
+		priv->backgroundActor=NULL;
+	}
 
 	/* Release allocated resources */
 	if(priv->viewID)
@@ -294,6 +415,14 @@ static void _xfdashboard_view_set_property(GObject *inObject,
 			xfdashboard_view_set_enabled(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_BACKGROUND_BLUR:
+			xfdashboard_view_set_background_blur(self, g_value_get_float(inValue));
+			break;
+
+		case PROP_BACKGROUND_BLUR_DIM:
+			xfdashboard_view_set_background_blur_dim(self, g_value_get_float(inValue));
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -329,6 +458,14 @@ static void _xfdashboard_view_get_property(GObject *inObject,
 			g_value_set_boolean(outValue, self->priv->isEnabled);
 			break;
 
+		case PROP_BACKGROUND_BLUR:
+			g_value_set_float(outValue, self->priv->backgroundBlur);
+			break;
+
+		case PROP_BACKGROUND_BLUR_DIM:
+			g_value_set_float(outValue, self->priv->backgroundBlurDim);
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -342,9 +479,13 @@ static void _xfdashboard_view_get_property(GObject *inObject,
 static void xfdashboard_view_class_init(XfdashboardViewClass *klass)
 {
 	XfdashboardActorClass	*actorClass=XFDASHBOARD_ACTOR_CLASS(klass);
+	ClutterActorClass		*clutterActorClass=CLUTTER_ACTOR_CLASS(klass);
 	GObjectClass			*gobjectClass=G_OBJECT_CLASS(klass);
 
 	/* Override functions */
+	clutterActorClass->map=_xfdashboard_view_map;
+	clutterActorClass->unmap=_xfdashboard_view_unmap;
+
 	gobjectClass->set_property=_xfdashboard_view_set_property;
 	gobjectClass->get_property=_xfdashboard_view_get_property;
 	gobjectClass->dispose=_xfdashboard_view_dispose;
@@ -390,10 +531,28 @@ static void xfdashboard_view_class_init(XfdashboardViewClass *klass)
 								TRUE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardViewProperties[PROP_BACKGROUND_BLUR]=
+		g_param_spec_float("background-blur",
+							"Background blur",
+							"Blur radius in pixels of the desktop background while this view is shown. 0 turns it off",
+							0.0f, 64.0f,
+							0.0f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	XfdashboardViewProperties[PROP_BACKGROUND_BLUR_DIM]=
+		g_param_spec_float("background-blur-dim",
+							"Background blur dim",
+							"How much the blurred desktop background is darkened, from 0 to 1",
+							0.0f, 1.0f,
+							0.25f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	g_object_class_install_properties(gobjectClass, PROP_LAST, XfdashboardViewProperties);
 
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardViewProperties[PROP_VIEW_ICON]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardViewProperties[PROP_BACKGROUND_BLUR]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardViewProperties[PROP_BACKGROUND_BLUR_DIM]);
 
 	/* Define signals */
 	XfdashboardViewSignals[SIGNAL_ACTIVATING]=
@@ -576,6 +735,9 @@ static void xfdashboard_view_init(XfdashboardView *self)
 	priv->viewIconImage=NULL;
 	priv->fitMode=XFDASHBOARD_VIEW_FIT_MODE_NONE;
 	priv->isEnabled=TRUE;
+	priv->backgroundBlur=0.0f;
+	priv->backgroundBlurDim=0.25f;
+	priv->backgroundActor=NULL;
 
 	/* Set up actor */
 	clutter_actor_set_reactive(CLUTTER_ACTOR(self), TRUE);
@@ -823,4 +985,60 @@ gboolean xfdashboard_view_has_focus(XfdashboardView *self)
 
 	/* All tests passed so this view has the focus */
 	return(TRUE);
+}
+
+/* Get/set blur radius of desktop background while view is shown */
+gfloat xfdashboard_view_get_background_blur(XfdashboardView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_VIEW(self), 0.0f);
+
+	return(self->priv->backgroundBlur);
+}
+
+void xfdashboard_view_set_background_blur(XfdashboardView *self, const gfloat inRadius)
+{
+	XfdashboardViewPrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_VIEW(self));
+	g_return_if_fail(inRadius>=0.0f);
+
+	priv=self->priv;
+
+	if(priv->backgroundBlur!=inRadius)
+	{
+		priv->backgroundBlur=inRadius;
+
+		/* Update blur if view is shown */
+		if(clutter_actor_is_mapped(CLUTTER_ACTOR(self)))
+		{
+			_xfdashboard_view_set_background_blur(self, priv->backgroundBlur>0.0f ? 1.0f : 0.0f);
+		}
+
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardViewProperties[PROP_BACKGROUND_BLUR]);
+	}
+}
+
+/* Get/set how much the blurred desktop background is darkened */
+gfloat xfdashboard_view_get_background_blur_dim(XfdashboardView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_VIEW(self), 0.0f);
+
+	return(self->priv->backgroundBlurDim);
+}
+
+void xfdashboard_view_set_background_blur_dim(XfdashboardView *self, const gfloat inDim)
+{
+	XfdashboardViewPrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_VIEW(self));
+	g_return_if_fail(inDim>=0.0f && inDim<=1.0f);
+
+	priv=self->priv;
+
+	if(priv->backgroundBlurDim!=inDim)
+	{
+		priv->backgroundBlurDim=inDim;
+
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardViewProperties[PROP_BACKGROUND_BLUR_DIM]);
+	}
 }
