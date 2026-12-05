@@ -151,7 +151,8 @@ enum
 static GParamSpec* XfdashboardWindowContentX11Properties[PROP_LAST]={ 0, };
 
 /* IMPLEMENTATION: Private variables and methods */
-#define SNAPSHOT_MAX_SIZE				1024.0f	/* Longest side of a saved window snapshot */
+#define SNAPSHOT_MAX_SIZE				8192.0f	/* Longest side of a saved window snapshot. Smaller ones are saved at full size. */
+#define SNAPSHOT_COMPRESSION			"3"		/* zlib level of PNG snapshots. Higher levels are slower and hardly smaller. */
 
 #define COMPOSITE_VERSION_MIN_MAJOR		0
 #define COMPOSITE_VERSION_MIN_MINOR		2
@@ -789,6 +790,45 @@ static void _xfdashboard_window_content_x11_snapshot_free(gpointer inData)
 	g_free(data);
 }
 
+static void _xfdashboard_window_content_x11_snapshot_drop_alpha(XfdashboardWindowContentX11Snapshot *ioData)
+{
+	GdkPixbuf								*opaque;
+	const guchar							*source;
+	guchar									*target;
+	gint									width, height, rowstride;
+	gint									x, y;
+
+	width=gdk_pixbuf_get_width(ioData->pixbuf);
+	height=gdk_pixbuf_get_height(ioData->pixbuf);
+	rowstride=gdk_pixbuf_get_rowstride(ioData->pixbuf);
+	source=gdk_pixbuf_read_pixels(ioData->pixbuf);
+
+	for(y=0; y<height; y++)
+	{
+		for(x=0; x<width; x++)
+		{
+			if(source[y*rowstride+x*4+3]!=0xff) return;
+		}
+	}
+
+	opaque=gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, width, height);
+	if(!opaque) return;
+
+	for(y=0; y<height; y++)
+	{
+		target=gdk_pixbuf_get_pixels(opaque)+y*gdk_pixbuf_get_rowstride(opaque);
+		for(x=0; x<width; x++)
+		{
+			target[x*3+0]=source[y*rowstride+x*4+0];
+			target[x*3+1]=source[y*rowstride+x*4+1];
+			target[x*3+2]=source[y*rowstride+x*4+2];
+		}
+	}
+
+	g_object_unref(ioData->pixbuf);
+	ioData->pixbuf=opaque;
+}
+
 static void _xfdashboard_window_content_x11_snapshot_write(GTask *inTask,
 															gpointer inSourceObject,
 															gpointer inTaskData,
@@ -800,8 +840,12 @@ static void _xfdashboard_window_content_x11_snapshot_write(GTask *inTask,
 
 	error=NULL;
 	tempFilename=g_strdup_printf("%s.%p.tmp", data->filename, (gpointer)data);
+
+	/* Most windows are opaque, so do not store an alpha channel for them */
+	_xfdashboard_window_content_x11_snapshot_drop_alpha(data);
+
 	if(!gdk_pixbuf_save(data->pixbuf, tempFilename, "png", &error,
-						"compression", "1",
+						"compression", SNAPSHOT_COMPRESSION,
 						"tEXt::xfdashboard-pid", data->pid,
 						NULL) ||
 		g_rename(tempFilename, data->filename)!=0)
