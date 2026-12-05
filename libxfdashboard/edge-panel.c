@@ -41,8 +41,11 @@ struct _XfdashboardEdgePanelPrivate
 	gfloat						triggerSize;
 	guint						hideDelay;
 	gboolean					isRevealed;
+	ClutterActor				*pushActor;
+	gfloat						pushGap;
 
 	/* Instance related */
+	gfloat						pushOriginalMargin;
 	ClutterActor				*stage;
 	guint						stageEventSignalID;
 	XfdashboardFocusManager		*focusManager;
@@ -64,6 +67,8 @@ enum
 	PROP_TRIGGER_SIZE,
 	PROP_HIDE_DELAY,
 	PROP_REVEALED,
+	PROP_PUSH_ACTOR,
+	PROP_PUSH_GAP,
 
 	PROP_LAST
 };
@@ -77,6 +82,103 @@ static GParamSpec* XfdashboardEdgePanelProperties[PROP_LAST]={ 0, };
 #define REVEAL_DURATION			220		/* Time in milliseconds */
 #define HIDE_DURATION			180		/* Time in milliseconds */
 #define INSIDE_MARGIN			8.0f	/* Pointer this close to panel keeps it revealed */
+#define DEFAULT_PUSH_GAP		8.0f
+
+/* Get/set margin of push actor at the side of the panel's edge */
+static gfloat _xfdashboard_edge_panel_get_push_margin(XfdashboardEdgePanel *self)
+{
+	XfdashboardEdgePanelPrivate		*priv;
+
+	priv=self->priv;
+
+	switch(priv->edge)
+	{
+		case XFDASHBOARD_ORIENTATION_TOP:
+			return(clutter_actor_get_margin_top(priv->pushActor));
+
+		case XFDASHBOARD_ORIENTATION_BOTTOM:
+			return(clutter_actor_get_margin_bottom(priv->pushActor));
+
+		case XFDASHBOARD_ORIENTATION_LEFT:
+			return(clutter_actor_get_margin_left(priv->pushActor));
+
+		case XFDASHBOARD_ORIENTATION_RIGHT:
+			return(clutter_actor_get_margin_right(priv->pushActor));
+	}
+
+	return(0.0f);
+}
+
+static void _xfdashboard_edge_panel_set_push_margin(XfdashboardEdgePanel *self, gfloat inMargin)
+{
+	XfdashboardEdgePanelPrivate		*priv;
+
+	priv=self->priv;
+
+	switch(priv->edge)
+	{
+		case XFDASHBOARD_ORIENTATION_TOP:
+			clutter_actor_set_margin_top(priv->pushActor, inMargin);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_BOTTOM:
+			clutter_actor_set_margin_bottom(priv->pushActor, inMargin);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_LEFT:
+			clutter_actor_set_margin_left(priv->pushActor, inMargin);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_RIGHT:
+			clutter_actor_set_margin_right(priv->pushActor, inMargin);
+			break;
+	}
+}
+
+/* Get margin the push actor needs so that the shown panel does not cover it */
+static gfloat _xfdashboard_edge_panel_get_needed_push_margin(XfdashboardEdgePanel *self)
+{
+	XfdashboardEdgePanelPrivate		*priv;
+	ClutterActor					*parent;
+	ClutterActorBox					box;
+	gfloat							parentX, parentY;
+	gfloat							pushX, pushY, pushWidth, pushHeight;
+	gfloat							margin, needed;
+
+	priv=self->priv;
+
+	parent=clutter_actor_get_parent(CLUTTER_ACTOR(self));
+	if(!parent || !priv->pushActor) return(priv->pushOriginalMargin);
+
+	/* Place of panel when shown and of push actor without its margin */
+	clutter_actor_get_transformed_position(parent, &parentX, &parentY);
+	clutter_actor_get_allocation_box(CLUTTER_ACTOR(self), &box);
+	clutter_actor_get_transformed_position(priv->pushActor, &pushX, &pushY);
+	clutter_actor_get_transformed_size(priv->pushActor, &pushWidth, &pushHeight);
+	margin=_xfdashboard_edge_panel_get_push_margin(self);
+
+	needed=0.0f;
+	switch(priv->edge)
+	{
+		case XFDASHBOARD_ORIENTATION_TOP:
+			needed=(parentY+box.y2+priv->pushGap)-(pushY-margin);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_BOTTOM:
+			needed=(pushY+pushHeight+margin)-(parentY+box.y1-priv->pushGap);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_LEFT:
+			needed=(parentX+box.x2+priv->pushGap)-(pushX-margin);
+			break;
+
+		case XFDASHBOARD_ORIENTATION_RIGHT:
+			needed=(pushX+pushWidth+margin)-(parentX+box.x1-priv->pushGap);
+			break;
+	}
+
+	return(MAX(priv->pushOriginalMargin, ceilf(needed)));
+}
 
 /* Get translation which moves panel just out of view */
 static void _xfdashboard_edge_panel_get_hidden_translation(XfdashboardEdgePanel *self,
@@ -129,6 +231,9 @@ static void _xfdashboard_edge_panel_update(XfdashboardEdgePanel *self, gboolean 
 
 	priv=self->priv;
 
+	/* Positions are only known when shown. Mapping updates the panel. */
+	if(!clutter_actor_is_mapped(CLUTTER_ACTOR(self))) return;
+
 	isShown=(priv->isRevealed || !priv->autoHide);
 	if(isShown) x=y=0.0f;
 		else _xfdashboard_edge_panel_get_hidden_translation(self, &x, &y);
@@ -147,6 +252,26 @@ static void _xfdashboard_edge_panel_update(XfdashboardEdgePanel *self, gboolean 
 	clutter_actor_set_translation(CLUTTER_ACTOR(self), x, y, 0.0f);
 	clutter_actor_set_opacity(CLUTTER_ACTOR(self), isShown ? 255 : 0);
 	clutter_actor_restore_easing_state(CLUTTER_ACTOR(self));
+
+	/* Make room at push actor while shown, so the panel never covers it */
+	if(priv->pushActor)
+	{
+		gfloat						margin;
+
+		margin=(isShown ? _xfdashboard_edge_panel_get_needed_push_margin(self) : priv->pushOriginalMargin);
+		if(margin!=_xfdashboard_edge_panel_get_push_margin(self) ||
+			clutter_actor_get_transition(priv->pushActor, "margin-top") ||
+			clutter_actor_get_transition(priv->pushActor, "margin-bottom") ||
+			clutter_actor_get_transition(priv->pushActor, "margin-left") ||
+			clutter_actor_get_transition(priv->pushActor, "margin-right"))
+		{
+			clutter_actor_save_easing_state(priv->pushActor);
+			clutter_actor_set_easing_duration(priv->pushActor, duration);
+			clutter_actor_set_easing_mode(priv->pushActor, CLUTTER_EASE_OUT_CUBIC);
+			_xfdashboard_edge_panel_set_push_margin(self, margin);
+			clutter_actor_restore_easing_state(priv->pushActor);
+		}
+	}
 }
 
 /* Stop timer to hide panel */
@@ -510,7 +635,15 @@ static void _xfdashboard_edge_panel_on_allocation_changed(XfdashboardEdgePanel *
 /* Dispose this object */
 static void _xfdashboard_edge_panel_dispose(GObject *inObject)
 {
-	_xfdashboard_edge_panel_disconnect(XFDASHBOARD_EDGE_PANEL(inObject));
+	XfdashboardEdgePanel			*self=XFDASHBOARD_EDGE_PANEL(inObject);
+
+	_xfdashboard_edge_panel_disconnect(self);
+
+	if(self->priv->pushActor)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(self->priv->pushActor), (gpointer*)&self->priv->pushActor);
+		self->priv->pushActor=NULL;
+	}
 
 	/* Call parent's class dispose method */
 	G_OBJECT_CLASS(xfdashboard_edge_panel_parent_class)->dispose(inObject);
@@ -546,6 +679,14 @@ static void _xfdashboard_edge_panel_set_property(GObject *inObject,
 			xfdashboard_edge_panel_set_revealed(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_PUSH_ACTOR:
+			xfdashboard_edge_panel_set_push_actor(self, CLUTTER_ACTOR(g_value_get_object(inValue)));
+			break;
+
+		case PROP_PUSH_GAP:
+			xfdashboard_edge_panel_set_push_gap(self, g_value_get_float(inValue));
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -579,6 +720,14 @@ static void _xfdashboard_edge_panel_get_property(GObject *inObject,
 
 		case PROP_REVEALED:
 			g_value_set_boolean(outValue, priv->isRevealed);
+			break;
+
+		case PROP_PUSH_ACTOR:
+			g_value_set_object(outValue, priv->pushActor);
+			break;
+
+		case PROP_PUSH_GAP:
+			g_value_set_float(outValue, priv->pushGap);
 			break;
 
 		default:
@@ -647,6 +796,21 @@ static void xfdashboard_edge_panel_class_init(XfdashboardEdgePanelClass *klass)
 								FALSE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardEdgePanelProperties[PROP_PUSH_ACTOR]=
+		g_param_spec_object("push-actor",
+							"Push actor",
+							"Actor which gets a margin at the panel's edge while the panel is shown, so that the panel never covers it",
+							CLUTTER_TYPE_ACTOR,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	XfdashboardEdgePanelProperties[PROP_PUSH_GAP]=
+		g_param_spec_float("push-gap",
+							"Push gap",
+							"Space in pixels between the shown panel and the push actor",
+							0.0f, G_MAXFLOAT,
+							DEFAULT_PUSH_GAP,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	g_object_class_install_properties(gobjectClass, PROP_LAST, XfdashboardEdgePanelProperties);
 
 	/* Define stylable properties */
@@ -654,6 +818,7 @@ static void xfdashboard_edge_panel_class_init(XfdashboardEdgePanelClass *klass)
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardEdgePanelProperties[PROP_AUTO_HIDE]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardEdgePanelProperties[PROP_TRIGGER_SIZE]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardEdgePanelProperties[PROP_HIDE_DELAY]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardEdgePanelProperties[PROP_PUSH_GAP]);
 }
 
 /* Object initialization
@@ -676,6 +841,9 @@ static void xfdashboard_edge_panel_init(XfdashboardEdgePanel *self)
 	priv->focusManager=NULL;
 	priv->focusChangedSignalID=0;
 	priv->hideTimeoutID=0;
+	priv->pushActor=NULL;
+	priv->pushGap=DEFAULT_PUSH_GAP;
+	priv->pushOriginalMargin=0.0f;
 
 	/* Set up actor */
 	clutter_actor_set_layout_manager(CLUTTER_ACTOR(self), clutter_bin_layout_new(CLUTTER_BIN_ALIGNMENT_CENTER, CLUTTER_BIN_ALIGNMENT_CENTER));
@@ -815,5 +983,69 @@ void xfdashboard_edge_panel_set_revealed(XfdashboardEdgePanel *self, gboolean in
 		_xfdashboard_edge_panel_update(self, TRUE);
 
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardEdgePanelProperties[PROP_REVEALED]);
+	}
+}
+
+/* Get/set actor which makes room for the shown panel */
+ClutterActor* xfdashboard_edge_panel_get_push_actor(XfdashboardEdgePanel *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_EDGE_PANEL(self), NULL);
+
+	return(self->priv->pushActor);
+}
+
+void xfdashboard_edge_panel_set_push_actor(XfdashboardEdgePanel *self, ClutterActor *inActor)
+{
+	XfdashboardEdgePanelPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_EDGE_PANEL(self));
+	g_return_if_fail(!inActor || CLUTTER_IS_ACTOR(inActor));
+
+	priv=self->priv;
+
+	if(priv->pushActor!=inActor)
+	{
+		/* Give old actor its margin back */
+		if(priv->pushActor)
+		{
+			_xfdashboard_edge_panel_set_push_margin(self, priv->pushOriginalMargin);
+			g_object_remove_weak_pointer(G_OBJECT(priv->pushActor), (gpointer*)&priv->pushActor);
+		}
+
+		priv->pushActor=inActor;
+		if(priv->pushActor)
+		{
+			g_object_add_weak_pointer(G_OBJECT(priv->pushActor), (gpointer*)&priv->pushActor);
+			priv->pushOriginalMargin=_xfdashboard_edge_panel_get_push_margin(self);
+		}
+
+		_xfdashboard_edge_panel_update(self, FALSE);
+
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardEdgePanelProperties[PROP_PUSH_ACTOR]);
+	}
+}
+
+/* Get/set space between shown panel and push actor */
+gfloat xfdashboard_edge_panel_get_push_gap(XfdashboardEdgePanel *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_EDGE_PANEL(self), 0.0f);
+
+	return(self->priv->pushGap);
+}
+
+void xfdashboard_edge_panel_set_push_gap(XfdashboardEdgePanel *self, const gfloat inGap)
+{
+	XfdashboardEdgePanelPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_EDGE_PANEL(self));
+	g_return_if_fail(inGap>=0.0f);
+
+	priv=self->priv;
+
+	if(priv->pushGap!=inGap)
+	{
+		priv->pushGap=inGap;
+
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardEdgePanelProperties[PROP_PUSH_GAP]);
 	}
 }

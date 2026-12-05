@@ -66,6 +66,7 @@
 		<!-- Hidden until the pointer touches the top edge of the screen -->
 		<child>
 			<object class="XfdashboardEdgePanel" id="workspace-panel">
+				<property name="push-actor" ref="viewpad"></property>
 				<property name="edge">top</property>
 				<property name="fixed-position-set">true</property>
 
@@ -101,6 +102,7 @@
 		<!-- Hidden until the pointer touches the bottom edge of the screen -->
 		<child>
 			<object class="XfdashboardEdgePanel" id="quicklaunch-panel">
+				<property name="push-actor" ref="viewpad"></property>
 				<property name="edge">bottom</property>
 				<property name="fixed-position-set">true</property>
 

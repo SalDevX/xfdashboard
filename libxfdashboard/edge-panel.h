@@ -79,6 +79,12 @@ void xfdashboard_edge_panel_set_trigger_size(XfdashboardEdgePanel *self, const g
 guint xfdashboard_edge_panel_get_hide_delay(XfdashboardEdgePanel *self);
 void xfdashboard_edge_panel_set_hide_delay(XfdashboardEdgePanel *self, guint inDelay);
 
+ClutterActor* xfdashboard_edge_panel_get_push_actor(XfdashboardEdgePanel *self);
+void xfdashboard_edge_panel_set_push_actor(XfdashboardEdgePanel *self, ClutterActor *inActor);
+
+gfloat xfdashboard_edge_panel_get_push_gap(XfdashboardEdgePanel *self);
+void xfdashboard_edge_panel_set_push_gap(XfdashboardEdgePanel *self, const gfloat inGap);
+
 gboolean xfdashboard_edge_panel_get_revealed(XfdashboardEdgePanel *self);
 void xfdashboard_edge_panel_set_revealed(XfdashboardEdgePanel *self, gboolean inRevealed);
 
