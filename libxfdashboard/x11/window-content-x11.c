@@ -27,6 +27,8 @@
 #include <libxfdashboard/x11/window-content-x11.h>
 
 #include <glib/gi18n-lib.h>
+#include <glib/gstdio.h>
+#include <math.h>
 #include <clutter/x11/clutter-x11.h>
 #ifdef CLUTTER_WINDOWING_GDK
 #include <clutter/gdk/clutter-gdk.h>
@@ -87,6 +89,7 @@ struct _XfdashboardWindowContentX11Private
 
 	/* Instance related */
 	gboolean									isFallback;
+	gboolean									isSnapshot;
 	CoglTexture									*texture;
 	Window										xWindowID;
 	Pixmap										pixmap;
@@ -148,6 +151,8 @@ enum
 static GParamSpec* XfdashboardWindowContentX11Properties[PROP_LAST]={ 0, };
 
 /* IMPLEMENTATION: Private variables and methods */
+#define SNAPSHOT_MAX_SIZE				1024.0f	/* Longest side of a saved window snapshot */
+
 #define COMPOSITE_VERSION_MIN_MAJOR		0
 #define COMPOSITE_VERSION_MIN_MINOR		2
 
@@ -680,6 +685,327 @@ static void _xfdashboard_window_content_x11_on_core_suspended_changed(Xfdashboar
 		}
 }
 
+/* Snapshots keep the last image of a window which is not shown (minimized
+ * or on another workspace), as X has no image of an unmapped window. They are
+ * written to the private runtime folder, so they are still there after the
+ * dashboard was restarted, and are removed at logout.
+ */
+typedef struct _XfdashboardWindowContentX11Snapshot		XfdashboardWindowContentX11Snapshot;
+struct _XfdashboardWindowContentX11Snapshot
+{
+	GdkPixbuf		*pixbuf;
+	gchar			*filename;
+	gchar			*pid;
+};
+
+static gboolean _xfdashboard_window_content_x11_snapshots_cleaned=FALSE;
+
+/* Get folder or file name of snapshot of a window */
+static gchar* _xfdashboard_window_content_x11_get_snapshot_folder(void)
+{
+	return(g_build_filename(g_get_user_runtime_dir(), "xfdashboard", "snapshots", NULL));
+}
+
+static gchar* _xfdashboard_window_content_x11_get_snapshot_filename(XfdashboardWindowContentX11 *self)
+{
+	gchar							*folder;
+	gchar							*basename;
+	gchar							*filename;
+
+	folder=_xfdashboard_window_content_x11_get_snapshot_folder();
+	basename=g_strdup_printf("%lx.png", xfdashboard_window_tracker_window_x11_get_xid(self->priv->window));
+	filename=g_build_filename(folder, basename, NULL);
+
+	g_free(basename);
+	g_free(folder);
+
+	return(filename);
+}
+
+/* Remove snapshots of windows which do not exist anymore. Ask X server, as
+ * the window tracker may not know all windows yet while starting up.
+ */
+static void _xfdashboard_window_content_x11_clean_snapshots(void)
+{
+	Display							*display;
+	gchar							*folder;
+	GDir							*dir;
+	const gchar						*entry;
+
+	if(_xfdashboard_window_content_x11_snapshots_cleaned) return;
+	_xfdashboard_window_content_x11_snapshots_cleaned=TRUE;
+
+	display=xfdashboard_window_tracker_x11_get_display();
+	if(!display) return;
+
+	folder=_xfdashboard_window_content_x11_get_snapshot_folder();
+	dir=g_dir_open(folder, 0, NULL);
+	if(!dir)
+	{
+		g_free(folder);
+		return;
+	}
+
+	while((entry=g_dir_read_name(dir)))
+	{
+		gchar						*end;
+		gulong						xid;
+		gboolean					keep;
+		XWindowAttributes			attrs;
+
+		/* Keep only snapshots named after an existing window */
+		keep=FALSE;
+		xid=strtoul(entry, &end, 16);
+		if(xid && end && g_strcmp0(end, ".png")==0)
+		{
+			clutter_x11_trap_x_errors();
+			keep=(XGetWindowAttributes(display, (Window)xid, &attrs)!=0);
+			XSync(display, False);
+			if(clutter_x11_untrap_x_errors()!=0) keep=FALSE;
+		}
+
+		if(!keep)
+		{
+			gchar					*filename;
+
+			filename=g_build_filename(folder, entry, NULL);
+			g_unlink(filename);
+			g_free(filename);
+		}
+	}
+
+	g_dir_close(dir);
+	g_free(folder);
+}
+
+/* Write snapshot to file in a thread, as encoding may take some time */
+static void _xfdashboard_window_content_x11_snapshot_free(gpointer inData)
+{
+	XfdashboardWindowContentX11Snapshot		*data=(XfdashboardWindowContentX11Snapshot*)inData;
+
+	g_object_unref(data->pixbuf);
+	g_free(data->filename);
+	g_free(data->pid);
+	g_free(data);
+}
+
+static void _xfdashboard_window_content_x11_snapshot_write(GTask *inTask,
+															gpointer inSourceObject,
+															gpointer inTaskData,
+															GCancellable *inCancellable)
+{
+	XfdashboardWindowContentX11Snapshot		*data=(XfdashboardWindowContentX11Snapshot*)inTaskData;
+	gchar									*tempFilename;
+	GError									*error;
+
+	error=NULL;
+	tempFilename=g_strdup_printf("%s.%p.tmp", data->filename, (gpointer)data);
+	if(!gdk_pixbuf_save(data->pixbuf, tempFilename, "png", &error,
+						"compression", "1",
+						"tEXt::xfdashboard-pid", data->pid,
+						NULL) ||
+		g_rename(tempFilename, data->filename)!=0)
+	{
+		XFDASHBOARD_DEBUG(NULL, WINDOWS,
+							"Could not write window snapshot '%s': %s",
+							data->filename,
+							error ? error->message : "Unknown error");
+		g_unlink(tempFilename);
+	}
+
+	if(error) g_error_free(error);
+	g_free(tempFilename);
+}
+
+static void _xfdashboard_window_content_x11_snapshot_free_pixels(guchar *inPixels, gpointer inUserData)
+{
+	g_free(inPixels);
+}
+
+/* Save a small copy of the current window image */
+static void _xfdashboard_window_content_x11_save_snapshot(XfdashboardWindowContentX11 *self)
+{
+	XfdashboardWindowContentX11Private		*priv;
+	XfdashboardWindowContentX11Snapshot		*data;
+	CoglContext								*context;
+	CoglTexture								*target;
+	CoglOffscreen							*offscreen;
+	CoglFramebuffer							*framebuffer;
+	CoglPipeline							*pipeline;
+	CoglError								*error;
+	gchar									*folder;
+	guint8									*pixels;
+	gint									width, height;
+	gint									snapshotWidth, snapshotHeight;
+	gfloat									scale;
+	GTask									*task;
+
+	priv=self->priv;
+
+	/* Only a real window image can be saved */
+	if(!priv->texture || priv->isFallback || priv->isSnapshot || !priv->window) return;
+
+	width=cogl_texture_get_width(priv->texture);
+	height=cogl_texture_get_height(priv->texture);
+	if(width<=0 || height<=0) return;
+
+	scale=MIN(1.0f, SNAPSHOT_MAX_SIZE/(gfloat)MAX(width, height));
+	snapshotWidth=MAX(1, (gint)roundf(width*scale));
+	snapshotHeight=MAX(1, (gint)roundf(height*scale));
+
+	/* Draw window image scaled down into an offscreen texture */
+	error=NULL;
+	context=clutter_backend_get_cogl_context(clutter_get_default_backend());
+	target=COGL_TEXTURE(cogl_texture_2d_new_with_size(context, snapshotWidth, snapshotHeight));
+	offscreen=cogl_offscreen_new_with_texture(target);
+	framebuffer=COGL_FRAMEBUFFER(offscreen);
+	if(!cogl_framebuffer_allocate(framebuffer, &error))
+	{
+		XFDASHBOARD_DEBUG(self, WINDOWS,
+							"Could not create snapshot of window '%s': %s",
+							xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)),
+							error ? error->message : "Unknown error");
+		if(error) cogl_error_free(error);
+		cogl_object_unref(offscreen);
+		cogl_object_unref(target);
+		return;
+	}
+
+	cogl_framebuffer_orthographic(framebuffer, 0, 0, snapshotWidth, snapshotHeight, -1, 1);
+	cogl_framebuffer_clear4f(framebuffer, COGL_BUFFER_BIT_COLOR, 0.0f, 0.0f, 0.0f, 0.0f);
+
+	/* Texture is not updated from pixmap while suspended, so get latest image */
+	cogl_texture_pixmap_x11_update_area(COGL_TEXTURE_PIXMAP_X11(priv->texture), 0, 0, width, height);
+
+	pipeline=cogl_pipeline_new(context);
+	cogl_pipeline_set_layer_texture(pipeline, 0, priv->texture);
+	cogl_pipeline_set_layer_filters(pipeline, 0, COGL_PIPELINE_FILTER_LINEAR, COGL_PIPELINE_FILTER_LINEAR);
+	cogl_framebuffer_draw_rectangle(framebuffer, pipeline, 0, 0, snapshotWidth, snapshotHeight);
+	cogl_object_unref(pipeline);
+
+	pixels=g_malloc(snapshotWidth*snapshotHeight*4);
+	if(!cogl_framebuffer_read_pixels(framebuffer, 0, 0, snapshotWidth, snapshotHeight, COGL_PIXEL_FORMAT_RGBA_8888, pixels))
+	{
+		XFDASHBOARD_DEBUG(self, WINDOWS,
+							"Could not read snapshot of window '%s'",
+							xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
+		g_free(pixels);
+		cogl_object_unref(offscreen);
+		cogl_object_unref(target);
+		return;
+	}
+
+	cogl_object_unref(offscreen);
+	cogl_object_unref(target);
+
+	/* Write it to the private runtime folder */
+	folder=_xfdashboard_window_content_x11_get_snapshot_folder();
+	if(g_mkdir_with_parents(folder, 0700)<0)
+	{
+		XFDASHBOARD_DEBUG(self, WINDOWS, "Could not create folder '%s' for window snapshots", folder);
+		g_free(folder);
+		g_free(pixels);
+		return;
+	}
+	g_free(folder);
+
+	data=g_new0(XfdashboardWindowContentX11Snapshot, 1);
+	data->pixbuf=gdk_pixbuf_new_from_data(pixels,
+											GDK_COLORSPACE_RGB,
+											TRUE,
+											8,
+											snapshotWidth,
+											snapshotHeight,
+											snapshotWidth*4,
+											_xfdashboard_window_content_x11_snapshot_free_pixels,
+											NULL);
+	data->filename=_xfdashboard_window_content_x11_get_snapshot_filename(self);
+	data->pid=g_strdup_printf("%d", xfdashboard_window_tracker_window_get_pid(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
+
+	task=g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, data, _xfdashboard_window_content_x11_snapshot_free);
+	g_task_run_in_thread(task, _xfdashboard_window_content_x11_snapshot_write);
+	g_object_unref(task);
+
+	XFDASHBOARD_DEBUG(self, WINDOWS,
+						"Saving snapshot of %dx%d for window '%s'",
+						snapshotWidth,
+						snapshotHeight,
+						xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
+}
+
+/* Load saved snapshot of window if there is one */
+static CoglTexture* _xfdashboard_window_content_x11_load_snapshot(XfdashboardWindowContentX11 *self)
+{
+	XfdashboardWindowContentX11Private		*priv;
+	gchar									*filename;
+	gchar									*pid;
+	const gchar								*savedPID;
+	GdkPixbuf								*pixbuf;
+	CoglTexture								*texture;
+	CoglError								*error;
+
+	priv=self->priv;
+
+	filename=_xfdashboard_window_content_x11_get_snapshot_filename(self);
+	pixbuf=gdk_pixbuf_new_from_file(filename, NULL);
+	if(!pixbuf)
+	{
+		g_free(filename);
+		return(NULL);
+	}
+
+	/* A window ID may be used again by another window, so check process */
+	pid=g_strdup_printf("%d", xfdashboard_window_tracker_window_get_pid(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
+	savedPID=gdk_pixbuf_get_option(pixbuf, "tEXt::xfdashboard-pid");
+	if(g_strcmp0(pid, savedPID)!=0)
+	{
+		g_unlink(filename);
+		g_object_unref(pixbuf);
+		g_free(pid);
+		g_free(filename);
+		return(NULL);
+	}
+
+	error=NULL;
+	texture=COGL_TEXTURE(cogl_texture_2d_new_from_data(clutter_backend_get_cogl_context(clutter_get_default_backend()),
+														gdk_pixbuf_get_width(pixbuf),
+														gdk_pixbuf_get_height(pixbuf),
+														gdk_pixbuf_get_has_alpha(pixbuf) ? COGL_PIXEL_FORMAT_RGBA_8888 : COGL_PIXEL_FORMAT_RGB_888,
+														gdk_pixbuf_get_rowstride(pixbuf),
+														gdk_pixbuf_get_pixels(pixbuf),
+														&error));
+	if(!texture || error)
+	{
+		if(error) cogl_error_free(error);
+		if(texture) cogl_object_unref(texture);
+		texture=NULL;
+	}
+
+	XFDASHBOARD_DEBUG(self, WINDOWS,
+						"%s snapshot for window '%s'",
+						texture ? "Using" : "Could not use",
+						xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
+
+	g_object_unref(pixbuf);
+	g_free(pid);
+	g_free(filename);
+
+	return(texture);
+}
+
+/* Remove snapshot of window */
+static void _xfdashboard_window_content_x11_remove_snapshot(XfdashboardWindowContentX11 *self)
+{
+	gchar									*filename;
+
+	if(!self->priv->window) return;
+
+	filename=_xfdashboard_window_content_x11_get_snapshot_filename(self);
+	g_unlink(filename);
+	g_free(filename);
+}
+
 /* Filter X events for damages */
 static void _xfdashboard_window_content_x11_handle_x_event(XfdashboardWindowContentX11 *self,
 															XEvent *inXEvent)
@@ -702,9 +1028,27 @@ static void _xfdashboard_window_content_x11_handle_x_event(XfdashboardWindowCont
 			case ConfigureNotify:
 				priv->isMapped=TRUE;
 				if(!priv->isAppSuspended) _xfdashboard_window_content_x11_resume(self);
+					else if(inXEvent->type==MapNotify ||
+							priv->isFallback ||
+							priv->isSnapshot ||
+							(inXEvent->xconfigure.width+2*inXEvent->xconfigure.border_width)!=(gint)cogl_texture_get_width(priv->texture) ||
+							(inXEvent->xconfigure.height+2*inXEvent->xconfigure.border_width)!=(gint)cogl_texture_get_height(priv->texture))
+					{
+						/* While the dashboard is hidden, still follow the window's
+						 * new pixmap after it was mapped or resized, but without
+						 * live updates. Otherwise its snapshot would be outdated.
+						 */
+						priv->suspendAfterResumeOnIdle=TRUE;
+						_xfdashboard_window_content_x11_resume(self);
+					}
 				break;
 
 			case UnmapNotify:
+				priv->isMapped=FALSE;
+				_xfdashboard_window_content_x11_save_snapshot(self);
+				_xfdashboard_window_content_x11_suspend(self);
+				break;
+
 			case DestroyNotify:
 				priv->isMapped=FALSE;
 				_xfdashboard_window_content_x11_suspend(self);
@@ -875,7 +1219,7 @@ static void _xfdashboard_window_content_x11_suspend(XfdashboardWindowContentX11 
 	clutter_x11_trap_x_errors();
 	{
 		/* Suspend live updates from texture */
-		if(priv->texture && !priv->isFallback)
+		if(priv->texture && !priv->isFallback && !priv->isSnapshot)
 		{
 #ifdef HAVE_XDAMAGE
 			cogl_texture_pixmap_x11_set_damage_object(COGL_TEXTURE_PIXMAP_X11(priv->texture), 0, 0);
@@ -1096,6 +1440,7 @@ static gboolean _xfdashboard_window_content_x11_resume_on_idle(gpointer inUserDa
 
 		/* Now we use the window as texture and not the fallback texture anymore */
 		priv->isFallback=FALSE;
+		priv->isSnapshot=FALSE;
 
 		/* Window is not suspended anymore */
 		if(priv->isSuspended!=FALSE)
@@ -1270,6 +1615,7 @@ static void _xfdashboard_window_content_x11_resume(XfdashboardWindowContentX11 *
 
 		/* Now we use the window as texture and not the fallback texture anymore */
 		priv->isFallback=FALSE;
+		priv->isSnapshot=FALSE;
 
 		/* Window is not suspended anymore */
 		if(priv->isSuspended!=FALSE)
@@ -1400,6 +1746,7 @@ static void _xfdashboard_window_content_x11_on_window_closed(XfdashboardWindowCo
 	 * live updates.
 	 */
 	_xfdashboard_window_content_x11_suspend(self);
+	_xfdashboard_window_content_x11_remove_snapshot(self);
 
 	/* Disconnect all signal handler from window as it was closed */
 	if(priv->windowClosedSignalID)
@@ -1510,6 +1857,21 @@ static void _xfdashboard_window_content_x11_set_window(XfdashboardWindowContentX
 		g_warning("Could not get attributes of window '%s'", xfdashboard_window_tracker_window_get_name(XFDASHBOARD_WINDOW_TRACKER_WINDOW(priv->window)));
 		XSync(display, False);
 	}
+		else if(windowAttrs.map_state!=IsViewable)
+		{
+			CoglTexture						*snapshot;
+
+			/* X has no image of an unmapped window, so use last saved one */
+			_xfdashboard_window_content_x11_clean_snapshots();
+			snapshot=_xfdashboard_window_content_x11_load_snapshot(self);
+			if(snapshot)
+			{
+				if(priv->texture) cogl_object_unref(priv->texture);
+				priv->texture=snapshot;
+				priv->isFallback=FALSE;
+				priv->isSnapshot=TRUE;
+			}
+		}
 
 	/* We need at least the X composite extension to display images of windows
 	 * if still images or live updated ones by redirecting window
@@ -2280,6 +2642,7 @@ void xfdashboard_window_content_x11_init(XfdashboardWindowContentX11 *self)
 	priv->damage=None;
 #endif
 	priv->isFallback=FALSE;
+	priv->isSnapshot=FALSE;
 	priv->outlineColor=clutter_color_copy(CLUTTER_COLOR_Black);
 	priv->outlineWidth=1.0f;
 	priv->isSuspended=TRUE;
