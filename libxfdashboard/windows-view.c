@@ -65,6 +65,9 @@
 #define HOVER_PREVIEW_BLUR_TRANSITION	"xfdashboard-hover-preview-blur"	/* At stage interface */
 #define HOVER_PREVIEW_DURATION			260		/* Duration in milliseconds */
 #define HOVER_PREVIEW_END_DELAY			150		/* Time in milliseconds to wait for pointer to enter another window */
+#define HOVER_PREVIEW_SWIPE_DISTANCE	3.0		/* Horizontal scroll distance (in wheel steps) to move to next window */
+#define HOVER_PREVIEW_SWIPE_INTERVAL	220		/* Minimum time in milliseconds between two moves by one swipe */
+#define HOVER_PREVIEW_SWIPE_RESET		300		/* Time in milliseconds without scrolling which starts a new swipe */
 
 typedef struct _XfdashboardWindowsViewTilingRestore		XfdashboardWindowsViewTilingRestore;
 struct _XfdashboardWindowsViewTilingRestore
@@ -125,6 +128,10 @@ struct _XfdashboardWindowsViewPrivate
 	ClutterActor						*hoverPreviewActor;		/* Preview at stage */
 	ClutterActor						*hoverPreviewBlurActor;	/* Stage interface with blur */
 	ClutterActor						*hoverPreviewBlurBackground;	/* Desktop background with blur */
+	gboolean							hoverPreviewCycled;		/* Preview was moved to another window by swipe */
+	gdouble								hoverPreviewSwipeDelta;
+	gint64								hoverPreviewSwipeLastEvent;
+	gint64								hoverPreviewSwipeLastMove;
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWindowsView,
@@ -864,6 +871,12 @@ static void _xfdashboard_windows_view_on_window_clicked(XfdashboardWindowsView *
 	priv=self->priv;
 	liveWindow=XFDASHBOARD_LIVE_WINDOW_SIMPLE(inUserData);
 
+	/* After a swipe the preview shows another window than the one at pointer */
+	if(priv->hoverPreviewCycled && priv->hoverPreviewSource)
+	{
+		liveWindow=XFDASHBOARD_LIVE_WINDOW_SIMPLE(priv->hoverPreviewSource);
+	}
+
 	/* Get window to activate */
 	window=xfdashboard_live_window_simple_get_window(liveWindow);
 
@@ -1253,6 +1266,8 @@ static void _xfdashboard_windows_view_hover_preview_dismiss(XfdashboardWindowsVi
 
 	if(inEndBlur) _xfdashboard_windows_view_hover_preview_set_blur(self, 0.0f, inAnimate);
 
+	priv->hoverPreviewCycled=FALSE;
+
 	preview=priv->hoverPreviewActor;
 	source=priv->hoverPreviewSource;
 	if(priv->hoverPreviewActor)
@@ -1383,6 +1398,97 @@ static void _xfdashboard_windows_view_hover_preview_show(XfdashboardWindowsView 
 	_xfdashboard_windows_view_hover_preview_set_blur(self, 1.0f, TRUE);
 }
 
+/* Move preview to next or previous window in this view (inDirection 1 or -1) */
+static void _xfdashboard_windows_view_hover_preview_cycle(XfdashboardWindowsView *self, gint inDirection)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	ClutterActorIter					iter;
+	ClutterActor						*child;
+	GPtrArray							*windows;
+	guint								index;
+	ClutterActor						*next;
+
+	priv=self->priv;
+
+	if(!priv->hoverPreviewActor || !priv->hoverPreviewSource) return;
+
+	/* Get windows in the order they are shown */
+	windows=g_ptr_array_new();
+	clutter_actor_iter_init(&iter, CLUTTER_ACTOR(self));
+	while(clutter_actor_iter_next(&iter, &child))
+	{
+		if(XFDASHBOARD_IS_LIVE_WINDOW_SIMPLE(child) && clutter_actor_is_mapped(child))
+		{
+			g_ptr_array_add(windows, child);
+		}
+	}
+
+	if(windows->len>1 && g_ptr_array_find(windows, priv->hoverPreviewSource, &index))
+	{
+		next=CLUTTER_ACTOR(g_ptr_array_index(windows, (index+windows->len+inDirection)%windows->len));
+
+		_xfdashboard_windows_view_hover_preview_show(self, next);
+		if(priv->hoverPreviewSource==next)
+		{
+			/* Pointer may still rest on another window, so clicks and leaving
+			 * must now refer to the previewed window.
+			 */
+			priv->hoverPreviewCycled=TRUE;
+			xfdashboard_focusable_set_selection(XFDASHBOARD_FOCUSABLE(self), next);
+		}
+	}
+
+	g_ptr_array_free(windows, TRUE);
+}
+
+/* Handle horizontal scroll (e.g. two finger swipe) while a window is previewed */
+static gboolean _xfdashboard_windows_view_hover_preview_on_scroll(XfdashboardWindowsView *self,
+																	ClutterEvent *inEvent)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	gdouble								deltaX, deltaY;
+	gint64								now;
+
+	priv=self->priv;
+
+	if(!priv->hoverPreviewActor) return(CLUTTER_EVENT_PROPAGATE);
+
+	switch(clutter_event_get_scroll_direction(inEvent))
+	{
+		case CLUTTER_SCROLL_LEFT:
+			_xfdashboard_windows_view_hover_preview_cycle(self, -1);
+			return(CLUTTER_EVENT_STOP);
+
+		case CLUTTER_SCROLL_RIGHT:
+			_xfdashboard_windows_view_hover_preview_cycle(self, 1);
+			return(CLUTTER_EVENT_STOP);
+
+		case CLUTTER_SCROLL_SMOOTH:
+			clutter_event_get_scroll_delta(inEvent, &deltaX, &deltaY);
+			if(fabs(deltaX)<=fabs(deltaY)) return(CLUTTER_EVENT_PROPAGATE);
+
+			/* Sum up a swipe and move one window each time it went far enough */
+			now=g_get_monotonic_time();
+			if(now-priv->hoverPreviewSwipeLastEvent>HOVER_PREVIEW_SWIPE_RESET*1000) priv->hoverPreviewSwipeDelta=0.0;
+			priv->hoverPreviewSwipeLastEvent=now;
+			priv->hoverPreviewSwipeDelta+=deltaX;
+
+			if(fabs(priv->hoverPreviewSwipeDelta)>=HOVER_PREVIEW_SWIPE_DISTANCE &&
+				now-priv->hoverPreviewSwipeLastMove>=HOVER_PREVIEW_SWIPE_INTERVAL*1000)
+			{
+				_xfdashboard_windows_view_hover_preview_cycle(self, priv->hoverPreviewSwipeDelta>0.0 ? 1 : -1);
+				priv->hoverPreviewSwipeDelta=0.0;
+				priv->hoverPreviewSwipeLastMove=now;
+			}
+			return(CLUTTER_EVENT_STOP);
+
+		default:
+			break;
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
 /* Remove preview, timers and blur at once */
 static void _xfdashboard_windows_view_hover_preview_reset(XfdashboardWindowsView *self)
 {
@@ -1509,7 +1615,7 @@ static gboolean _xfdashboard_windows_view_on_window_leave(XfdashboardWindowsView
 	}
 
 	/* Wait a moment, as the pointer may enter another window */
-	if(priv->hoverPreviewSource==liveWindow && !priv->hoverPreviewEndID)
+	if((priv->hoverPreviewSource==liveWindow || priv->hoverPreviewCycled) && !priv->hoverPreviewEndID)
 	{
 		priv->hoverPreviewEndID=g_timeout_add(HOVER_PREVIEW_END_DELAY, _xfdashboard_windows_view_hover_preview_on_end_delay, self);
 	}
@@ -1662,6 +1768,9 @@ static gboolean _xfdashboard_windows_view_on_scroll_event(ClutterActor *inActor,
 
 	self=XFDASHBOARD_WINDOWS_VIEW(inActor);
 	priv=self->priv;
+
+	/* Horizontal scroll moves preview through windows */
+	if(_xfdashboard_windows_view_hover_preview_on_scroll(self, inEvent)==CLUTTER_EVENT_STOP) return(CLUTTER_EVENT_STOP);
 
 	/* Do not handle event if scroll event of mouse-wheel should not
 	 * change workspace. In this case propagate event to get it handled
@@ -3525,6 +3634,10 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	priv->hoverPreviewEndID=0;
 	priv->hoverPreviewSource=NULL;
 	priv->hoverPreviewActor=NULL;
+	priv->hoverPreviewCycled=FALSE;
+	priv->hoverPreviewSwipeDelta=0.0;
+	priv->hoverPreviewSwipeLastEvent=0;
+	priv->hoverPreviewSwipeLastMove=0;
 	priv->hoverPreviewBlurActor=NULL;
 	priv->hoverPreviewBlurBackground=NULL;
 	priv->selectedItem=NULL;
