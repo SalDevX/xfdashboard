@@ -51,6 +51,7 @@
 #include <libxfdashboard/drag-action.h>
 #include <libxfdashboard/drop-action.h>
 #include <libxfdashboard/dynamic-table-layout.h>
+#include <libxfdashboard/edge-panel.h>
 #include <libxfdashboard/emblem-effect.h>
 #include <libxfdashboard/fill-box-layout.h>
 #include <libxfdashboard/focusable.h>

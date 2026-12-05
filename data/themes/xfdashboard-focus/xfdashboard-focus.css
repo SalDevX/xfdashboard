@@ -83,6 +83,40 @@ XfdashboardWorkspaceSelector XfdashboardButton.add-button:hover
 	background-fill-color: #5cc8b870;
 }
 
+/* Workspaces at the top and favourites at the bottom are hidden until the
+ * pointer touches that edge of the screen.
+ */
+XfdashboardEdgePanel
+{
+	auto-hide: true;
+	trigger-size: 2.0;
+	hide-delay: 400;
+}
+
+#workspace-panel
+{
+	background-type: fill outline rounded-corners;
+	background-fill-color: #1b202bfa;
+	outline-color: #ffffff20;
+	outline-width: 1.0;
+	outline-borders: all;
+	corners: bottom;
+	corner-radius: 18.0;
+}
+
+#workspace-selector
+{
+	margin-top: 12.0;
+	margin-bottom: 12.0;
+	margin-left: 18.0;
+	margin-right: 18.0;
+}
+
+#quicklaunch
+{
+	margin-bottom: 14.0;
+}
+
 /* Search box */
 #searchbox
 {

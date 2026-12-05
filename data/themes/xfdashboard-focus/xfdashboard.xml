@@ -32,14 +32,6 @@
 				</layout>
 
 				<child>
-					<object class="XfdashboardWorkspaceSelector" id="workspace-selector">
-						<property name="can-focus">true</property>
-						<property name="x-expand">true</property>
-						<property name="show-current-monitor-only">true</property>
-					</object>
-				</child>
-
-				<child>
 					<object class="XfdashboardActor" id="searchbox-box">
 						<property name="x-expand">true</property>
 						<property name="x-align">center</property>
@@ -68,13 +60,70 @@
 						<property name="y-expand">true</property>
 					</object>
 				</child>
+			</object>
+		</child>
+
+		<!-- Hidden until the pointer touches the top edge of the screen -->
+		<child>
+			<object class="XfdashboardEdgePanel" id="workspace-panel">
+				<property name="edge">top</property>
+				<property name="fixed-position-set">true</property>
+
+				<constraint>
+					<object class="ClutterAlignConstraint">
+						<property name="align-axis">x-axis</property>
+						<property name="factor">0.5</property>
+						<property name="source" ref="primary"></property>
+					</object>
+				</constraint>
+
+				<constraint>
+					<object class="ClutterAlignConstraint">
+						<property name="align-axis">y-axis</property>
+						<property name="factor">0.0</property>
+						<property name="source" ref="primary"></property>
+					</object>
+				</constraint>
+
+				<child>
+					<object class="XfdashboardWorkspaceSelector" id="workspace-selector">
+						<property name="can-focus">true</property>
+						<property name="show-current-monitor-only">true</property>
+						<property name="x-expand">true</property>
+						<property name="y-expand">true</property>
+						<property name="x-align">fill</property>
+						<property name="y-align">fill</property>
+					</object>
+				</child>
+			</object>
+		</child>
+
+		<!-- Hidden until the pointer touches the bottom edge of the screen -->
+		<child>
+			<object class="XfdashboardEdgePanel" id="quicklaunch-panel">
+				<property name="edge">bottom</property>
+				<property name="fixed-position-set">true</property>
+
+				<constraint>
+					<object class="ClutterAlignConstraint">
+						<property name="align-axis">x-axis</property>
+						<property name="factor">0.5</property>
+						<property name="source" ref="primary"></property>
+					</object>
+				</constraint>
+
+				<constraint>
+					<object class="ClutterAlignConstraint">
+						<property name="align-axis">y-axis</property>
+						<property name="factor">1.0</property>
+						<property name="source" ref="primary"></property>
+					</object>
+				</constraint>
 
 				<child>
 					<object class="XfdashboardQuicklaunch" id="quicklaunch">
 						<property name="can-focus">true</property>
 						<property name="orientation">horizontal</property>
-						<property name="x-expand">true</property>
-						<property name="x-align">center</property>
 					</object>
 				</child>
 			</object>
