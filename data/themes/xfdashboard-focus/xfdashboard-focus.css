@@ -108,6 +108,17 @@ XfdashboardWindowsView
 	spacing: 28.0;
 	prevent-upscaling: true;
 	center-windows: true;
+	hover-preview-delay: 450;
+	hover-preview-size: 0.8;
+	hover-preview-blur: 14.0;
+}
+
+/* Window shown large in the center while the pointer rests on it */
+XfdashboardLiveWindowSimple.hover-preview
+{
+	background-type: outline;
+	outline-color: #5cc8b8c0;
+	outline-width: 2.0;
 }
 
 XfdashboardApplicationsView

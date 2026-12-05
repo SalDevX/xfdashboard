@@ -25,6 +25,7 @@
 
 #include <glib/gi18n-lib.h>
 #include <gtk/gtk.h>
+#include <math.h>
 
 #include <libxfdashboard/live-window.h>
 #include <libxfdashboard/scaled-table-layout.h>
@@ -42,6 +43,9 @@
 #include <libxfdashboard/stage-interface.h>
 #include <libxfdashboard/live-workspace.h>
 #include <libxfdashboard/tiling.h>
+#include <libxfdashboard/blur-effect.h>
+#include <libxfdashboard/stylable.h>
+#include <libxfdashboard/settings.h>
 #include <libxfdashboard/debug.h>
 
 
@@ -55,6 +59,12 @@
 #define TILING_PENDING_DATA			"xfdashboard-tiling-pending"		/* At window */
 #define TILING_PENDING_INTERVAL		100		/* Interval in milliseconds */
 #define TILING_PENDING_MAX_TRIES	10
+
+/* Hover preview */
+#define HOVER_PREVIEW_BLUR_EFFECT		"xfdashboard-hover-preview-blur"	/* At stage interface */
+#define HOVER_PREVIEW_BLUR_TRANSITION	"xfdashboard-hover-preview-blur"	/* At stage interface */
+#define HOVER_PREVIEW_DURATION			260		/* Duration in milliseconds */
+#define HOVER_PREVIEW_END_DELAY			150		/* Time in milliseconds to wait for pointer to enter another window */
 
 typedef struct _XfdashboardWindowsViewTilingRestore		XfdashboardWindowsViewTilingRestore;
 struct _XfdashboardWindowsViewTilingRestore
@@ -84,6 +94,9 @@ struct _XfdashboardWindowsViewPrivate
 	gboolean							preventUpscaling;
 	gboolean							centerWindows;
 	gboolean							isScrollEventChangingWorkspace;
+	guint								hoverPreviewDelay;
+	gfloat								hoverPreviewSize;
+	gfloat								hoverPreviewBlur;
 
 	/* Instance related */
 	XfdashboardWindowTracker			*windowTracker;
@@ -104,6 +117,13 @@ struct _XfdashboardWindowsViewPrivate
 
 	GList								*closeAllWindows;	/* Windows to close when confirmed */
 	gint64								closeAllTime;
+
+	ClutterActor						*hoverPreviewCandidate;	/* Live window waiting for delay */
+	guint								hoverPreviewDelayID;
+	guint								hoverPreviewEndID;
+	ClutterActor						*hoverPreviewSource;	/* Live window shown in preview */
+	ClutterActor						*hoverPreviewActor;		/* Preview at stage */
+	ClutterActor						*hoverPreviewBlurActor;	/* Stage interface with blur */
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWindowsView,
@@ -121,6 +141,9 @@ enum
 	PROP_SPACING,
 	PROP_PREVENT_UPSCALING,
 	PROP_CENTER_WINDOWS,
+	PROP_HOVER_PREVIEW_DELAY,
+	PROP_HOVER_PREVIEW_SIZE,
+	PROP_HOVER_PREVIEW_BLUR,
 	PROP_SCROLL_EVENT_CHANGES_WORKSPACE,
 	PROP_FILTER_MONITOR_WINDOWS,
 	PROP_FILTER_WORKSPACE_WINDOWS,
@@ -162,6 +185,8 @@ static guint XfdashboardWindowsViewSignals[SIGNAL_LAST]={ 0, };
 static void _xfdashboard_windows_view_recreate_window_actors(XfdashboardWindowsView *self);
 static XfdashboardLiveWindow* _xfdashboard_windows_view_create_actor(XfdashboardWindowsView *self, XfdashboardWindowTrackerWindow *inWindow);
 static void _xfdashboard_windows_view_set_active_workspace(XfdashboardWindowsView *self, XfdashboardWindowTrackerWorkspace *inWorkspace);
+static void _xfdashboard_windows_view_hover_preview_reset(XfdashboardWindowsView *self);
+static void _xfdashboard_windows_view_hover_preview_dismiss(XfdashboardWindowsView *self, gboolean inAnimate, gboolean inEndBlur);
 
 /* IMPLEMENTATION: Private variables and methods */
 #define DEFAULT_VIEW_ICON								"view-fullscreen"
@@ -369,6 +394,9 @@ static void _xfdashboard_windows_view_recreate_window_actors(XfdashboardWindowsV
 		g_object_remove_weak_pointer(G_OBJECT(priv->selectedItem), &priv->selectedItem);
 		priv->selectedItem=NULL;
 	}
+
+	/* Remove hover preview at once */
+	_xfdashboard_windows_view_hover_preview_reset(self);
 
 	/* Destroy all actors */
 	xfdashboard_actor_destroy_all_children(CLUTTER_ACTOR(self));
@@ -991,6 +1019,9 @@ static void _xfdashboard_windows_view_on_drag_begin(ClutterDragAction *inAction,
 	/* Prevent signal "clicked" from being emitted on dragged icon */
 	g_signal_handlers_block_by_func(inActor, _xfdashboard_windows_view_on_window_clicked, inUserData);
 
+	/* Move hover preview back */
+	_xfdashboard_windows_view_hover_preview_dismiss(XFDASHBOARD_WINDOWS_VIEW(inUserData), TRUE, TRUE);
+
 	/* Get stage */
 	stage=CLUTTER_STAGE(clutter_actor_get_stage(inActor));
 
@@ -1035,6 +1066,453 @@ static void _xfdashboard_windows_view_on_drag_end(ClutterDragAction *inAction,
 	g_signal_handlers_unblock_by_func(inActor, _xfdashboard_windows_view_on_window_clicked, inUserData);
 }
 
+/* Hover preview: a window under the pointer moves to the center of the view
+ * and grows, while everything else behind it is blurred and dimmed.
+ */
+typedef struct _XfdashboardWindowsViewHoverPreviewEnd		XfdashboardWindowsViewHoverPreviewEnd;
+struct _XfdashboardWindowsViewHoverPreviewEnd
+{
+	GWeakRef							view;
+	GWeakRef							source;
+};
+
+static gboolean _xfdashboard_windows_view_hover_preview_is_animated(void)
+{
+	return(xfdashboard_settings_get_enable_animations(xfdashboard_core_get_settings(NULL)));
+}
+
+/* Get blur effect at stage interface of this view, and create it if needed */
+static XfdashboardBlurEffect* _xfdashboard_windows_view_hover_preview_get_blur(XfdashboardWindowsView *self,
+																				gboolean inCreate)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	ClutterEffect						*effect;
+	XfdashboardStageInterface			*stageInterface;
+
+	priv=self->priv;
+
+	if(!priv->hoverPreviewBlurActor && inCreate)
+	{
+		stageInterface=xfdashboard_get_stage_of_actor(CLUTTER_ACTOR(self));
+		if(!stageInterface) return(NULL);
+
+		priv->hoverPreviewBlurActor=CLUTTER_ACTOR(stageInterface);
+		g_object_add_weak_pointer(G_OBJECT(priv->hoverPreviewBlurActor), (gpointer*)&priv->hoverPreviewBlurActor);
+	}
+
+	if(!priv->hoverPreviewBlurActor) return(NULL);
+
+	effect=clutter_actor_get_effect(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_EFFECT);
+	if(!effect && inCreate)
+	{
+		effect=xfdashboard_blur_effect_new();
+		xfdashboard_blur_effect_set_strength(XFDASHBOARD_BLUR_EFFECT(effect), 0.0f);
+		clutter_actor_add_effect_with_name(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_EFFECT, effect);
+	}
+
+	if(effect && priv->hoverPreviewBlur!=xfdashboard_blur_effect_get_radius(XFDASHBOARD_BLUR_EFFECT(effect)))
+	{
+		xfdashboard_blur_effect_set_radius(XFDASHBOARD_BLUR_EFFECT(effect), priv->hoverPreviewBlur);
+	}
+
+	return(effect ? XFDASHBOARD_BLUR_EFFECT(effect) : NULL);
+}
+
+/* Fade blur behind preview in or out */
+static void _xfdashboard_windows_view_hover_preview_set_blur(XfdashboardWindowsView *self,
+																gfloat inStrength,
+																gboolean inAnimate)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	XfdashboardBlurEffect				*effect;
+	ClutterTransition					*transition;
+	gfloat								strength;
+
+	priv=self->priv;
+
+	effect=_xfdashboard_windows_view_hover_preview_get_blur(self, inStrength>0.0f);
+	if(!effect) return;
+
+	clutter_actor_remove_transition(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_TRANSITION);
+
+	strength=xfdashboard_blur_effect_get_strength(effect);
+	if(!inAnimate || strength==inStrength || !_xfdashboard_windows_view_hover_preview_is_animated())
+	{
+		xfdashboard_blur_effect_set_strength(effect, inStrength);
+		return;
+	}
+
+	transition=clutter_property_transition_new("@effects." HOVER_PREVIEW_BLUR_EFFECT ".strength");
+	clutter_transition_set_from(transition, G_TYPE_FLOAT, strength);
+	clutter_transition_set_to(transition, G_TYPE_FLOAT, inStrength);
+	clutter_timeline_set_duration(CLUTTER_TIMELINE(transition), HOVER_PREVIEW_DURATION);
+	clutter_timeline_set_progress_mode(CLUTTER_TIMELINE(transition), CLUTTER_EASE_OUT_CUBIC);
+	clutter_actor_add_transition(priv->hoverPreviewBlurActor, HOVER_PREVIEW_BLUR_TRANSITION, transition);
+	g_object_unref(transition);
+}
+
+/* Preview has moved back to its window and can be removed */
+static void _xfdashboard_windows_view_hover_preview_end_free(gpointer inData, GClosure *inClosure)
+{
+	XfdashboardWindowsViewHoverPreviewEnd	*data=(XfdashboardWindowsViewHoverPreviewEnd*)inData;
+
+	g_weak_ref_clear(&data->view);
+	g_weak_ref_clear(&data->source);
+	g_free(data);
+}
+
+static void _xfdashboard_windows_view_hover_preview_on_end(ClutterActor *inPreview,
+															gpointer inUserData)
+{
+	XfdashboardWindowsViewHoverPreviewEnd	*data=(XfdashboardWindowsViewHoverPreviewEnd*)inUserData;
+	XfdashboardWindowsView					*view;
+	ClutterActor							*source;
+
+	/* Show window again unless it is shown in a new preview now */
+	view=g_weak_ref_get(&data->view);
+	source=g_weak_ref_get(&data->source);
+	if(source &&
+		(!view || view->priv->hoverPreviewSource!=source))
+	{
+		clutter_actor_set_opacity(source, 255);
+	}
+	if(source) g_object_unref(source);
+	if(view) g_object_unref(view);
+
+	/* Handlers are freed when the actor is destroyed */
+	clutter_actor_destroy(inPreview);
+}
+
+/* Move current preview back to its window */
+static void _xfdashboard_windows_view_hover_preview_dismiss(XfdashboardWindowsView *self,
+																gboolean inAnimate,
+																gboolean inEndBlur)
+{
+	XfdashboardWindowsViewPrivate			*priv;
+	ClutterActor							*preview;
+	ClutterActor							*source;
+	XfdashboardWindowsViewHoverPreviewEnd	*data;
+	gboolean								isAnimated;
+
+	priv=self->priv;
+
+	/* Stop any pending timer */
+	if(priv->hoverPreviewEndID)
+	{
+		g_source_remove(priv->hoverPreviewEndID);
+		priv->hoverPreviewEndID=0;
+	}
+
+	if(inEndBlur) _xfdashboard_windows_view_hover_preview_set_blur(self, 0.0f, inAnimate);
+
+	preview=priv->hoverPreviewActor;
+	source=priv->hoverPreviewSource;
+	if(priv->hoverPreviewActor)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(priv->hoverPreviewActor), (gpointer*)&priv->hoverPreviewActor);
+		priv->hoverPreviewActor=NULL;
+	}
+	priv->hoverPreviewSource=NULL;
+
+	if(!preview)
+	{
+		if(source) clutter_actor_set_opacity(source, 255);
+		return;
+	}
+
+	/* Let preview move back and remove it when done */
+	data=g_new0(XfdashboardWindowsViewHoverPreviewEnd, 1);
+	g_weak_ref_init(&data->view, self);
+	g_weak_ref_init(&data->source, source);
+	g_signal_connect_data(preview,
+							"transitions-completed",
+							G_CALLBACK(_xfdashboard_windows_view_hover_preview_on_end),
+							data,
+							_xfdashboard_windows_view_hover_preview_end_free,
+							0);
+
+	isAnimated=inAnimate && _xfdashboard_windows_view_hover_preview_is_animated();
+	clutter_actor_save_easing_state(preview);
+	clutter_actor_set_easing_duration(preview, isAnimated ? HOVER_PREVIEW_DURATION : 0);
+	clutter_actor_set_easing_mode(preview, CLUTTER_EASE_OUT_CUBIC);
+	if(source && clutter_actor_is_mapped(source))
+	{
+		gfloat								x, y, width, height;
+
+		clutter_actor_get_transformed_position(source, &x, &y);
+		clutter_actor_get_transformed_size(source, &width, &height);
+		clutter_actor_set_position(preview, x, y);
+		clutter_actor_set_size(preview, width, height);
+	}
+		else clutter_actor_set_opacity(preview, 0);
+	clutter_actor_restore_easing_state(preview);
+
+	/* Nothing to wait for if nothing is animated */
+	if(!clutter_actor_get_transition(preview, "x") &&
+		!clutter_actor_get_transition(preview, "y") &&
+		!clutter_actor_get_transition(preview, "width") &&
+		!clutter_actor_get_transition(preview, "height") &&
+		!clutter_actor_get_transition(preview, "opacity"))
+	{
+		_xfdashboard_windows_view_hover_preview_on_end(preview, data);
+	}
+}
+
+/* Show preview of a live window */
+static void _xfdashboard_windows_view_hover_preview_show(XfdashboardWindowsView *self,
+															ClutterActor *inLiveWindow)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	XfdashboardWindowTrackerWindow		*window;
+	ClutterActor						*stage;
+	ClutterActor						*preview;
+	gfloat								sourceX, sourceY, sourceWidth, sourceHeight;
+	gfloat								areaX, areaY, areaWidth, areaHeight;
+	gint								windowWidth, windowHeight;
+	gfloat								scale, width, height;
+
+	priv=self->priv;
+
+	if(priv->hoverPreviewEndID)
+	{
+		g_source_remove(priv->hoverPreviewEndID);
+		priv->hoverPreviewEndID=0;
+	}
+
+	/* Do nothing if this window is shown already */
+	if(priv->hoverPreviewActor && priv->hoverPreviewSource==inLiveWindow) return;
+
+	stage=clutter_actor_get_stage(CLUTTER_ACTOR(self));
+	window=xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(inLiveWindow));
+	if(!stage || !window || !clutter_actor_is_mapped(inLiveWindow)) return;
+
+	xfdashboard_window_tracker_window_get_geometry(window, NULL, NULL, &windowWidth, &windowHeight);
+	if(windowWidth<=0 || windowHeight<=0) return;
+
+	/* Move any other preview back but keep the blur */
+	_xfdashboard_windows_view_hover_preview_dismiss(self, TRUE, FALSE);
+
+	/* Get size of the window in view and of the view on the screen */
+	clutter_actor_get_transformed_position(inLiveWindow, &sourceX, &sourceY);
+	clutter_actor_get_transformed_size(inLiveWindow, &sourceWidth, &sourceHeight);
+	clutter_actor_get_transformed_position(CLUTTER_ACTOR(self), &areaX, &areaY);
+	clutter_actor_get_transformed_size(CLUTTER_ACTOR(self), &areaWidth, &areaHeight);
+
+	/* Make it as large as allowed, but not larger than the window, and
+	 * never smaller than it is in the view.
+	 */
+	scale=MIN((areaWidth*priv->hoverPreviewSize)/windowWidth, (areaHeight*priv->hoverPreviewSize)/windowHeight);
+	scale=MIN(scale, 1.0f);
+	width=MAX(windowWidth*scale, sourceWidth);
+	height=MAX(windowHeight*scale, sourceHeight);
+
+	/* Create preview at the place of the window in view */
+	preview=xfdashboard_live_window_simple_new_for_window(window);
+	clutter_actor_set_reactive(preview, FALSE);
+	xfdashboard_stylable_add_class(XFDASHBOARD_STYLABLE(preview), "hover-preview");
+	clutter_actor_set_position(preview, sourceX, sourceY);
+	clutter_actor_set_size(preview, sourceWidth, sourceHeight);
+	clutter_actor_add_child(stage, preview);
+
+	priv->hoverPreviewActor=preview;
+	g_object_add_weak_pointer(G_OBJECT(priv->hoverPreviewActor), (gpointer*)&priv->hoverPreviewActor);
+	priv->hoverPreviewSource=inLiveWindow;
+
+	/* Hide the window in view so that it looks like it moves out */
+	clutter_actor_set_opacity(inLiveWindow, 0);
+
+	/* Move it to the center */
+	clutter_actor_save_easing_state(preview);
+	clutter_actor_set_easing_duration(preview, _xfdashboard_windows_view_hover_preview_is_animated() ? HOVER_PREVIEW_DURATION : 0);
+	clutter_actor_set_easing_mode(preview, CLUTTER_EASE_OUT_CUBIC);
+	clutter_actor_set_position(preview,
+								floorf(areaX+((areaWidth-width)/2.0f)),
+								floorf(areaY+((areaHeight-height)/2.0f)));
+	clutter_actor_set_size(preview, floorf(width), floorf(height));
+	clutter_actor_restore_easing_state(preview);
+
+	/* Blur everything behind */
+	_xfdashboard_windows_view_hover_preview_set_blur(self, 1.0f, TRUE);
+}
+
+/* Remove preview, timers and blur at once */
+static void _xfdashboard_windows_view_hover_preview_reset(XfdashboardWindowsView *self)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+
+	priv=self->priv;
+
+	if(priv->hoverPreviewDelayID)
+	{
+		g_source_remove(priv->hoverPreviewDelayID);
+		priv->hoverPreviewDelayID=0;
+	}
+	priv->hoverPreviewCandidate=NULL;
+
+	_xfdashboard_windows_view_hover_preview_dismiss(self, FALSE, TRUE);
+
+	if(priv->hoverPreviewBlurActor)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(priv->hoverPreviewBlurActor), (gpointer*)&priv->hoverPreviewBlurActor);
+		priv->hoverPreviewBlurActor=NULL;
+	}
+}
+
+/* Pointer rested long enough on a window */
+static gboolean _xfdashboard_windows_view_hover_preview_on_delay(gpointer inUserData)
+{
+	XfdashboardWindowsView				*self;
+	XfdashboardWindowsViewPrivate		*priv;
+
+	self=XFDASHBOARD_WINDOWS_VIEW(inUserData);
+	priv=self->priv;
+
+	priv->hoverPreviewDelayID=0;
+	if(priv->hoverPreviewCandidate)
+	{
+		_xfdashboard_windows_view_hover_preview_show(self, priv->hoverPreviewCandidate);
+		priv->hoverPreviewCandidate=NULL;
+	}
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Pointer left the previewed window and did not enter another one */
+static gboolean _xfdashboard_windows_view_hover_preview_on_end_delay(gpointer inUserData)
+{
+	XfdashboardWindowsView				*self;
+
+	self=XFDASHBOARD_WINDOWS_VIEW(inUserData);
+
+	self->priv->hoverPreviewEndID=0;
+	_xfdashboard_windows_view_hover_preview_dismiss(self, TRUE, TRUE);
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Pointer entered a live window */
+static gboolean _xfdashboard_windows_view_on_window_enter(XfdashboardWindowsView *self,
+															ClutterEvent *inEvent,
+															gpointer inUserData)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	ClutterActor						*liveWindow;
+	ClutterActor						*related;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(CLUTTER_IS_ACTOR(inUserData), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+	liveWindow=CLUTTER_ACTOR(inUserData);
+
+	if(priv->hoverPreviewDelay==0) return(CLUTTER_EVENT_PROPAGATE);
+
+	/* Ignore moves between the window and its buttons */
+	related=clutter_event_get_related(inEvent);
+	if(related && clutter_actor_contains(liveWindow, related)) return(CLUTTER_EVENT_PROPAGATE);
+
+	/* Show at once if pointer moved here from another preview */
+	if(priv->hoverPreviewActor)
+	{
+		_xfdashboard_windows_view_hover_preview_show(self, liveWindow);
+		return(CLUTTER_EVENT_PROPAGATE);
+	}
+
+	/* Otherwise wait until pointer rests on window */
+	if(priv->hoverPreviewDelayID) g_source_remove(priv->hoverPreviewDelayID);
+	priv->hoverPreviewCandidate=liveWindow;
+	priv->hoverPreviewDelayID=g_timeout_add(priv->hoverPreviewDelay, _xfdashboard_windows_view_hover_preview_on_delay, self);
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Pointer left a live window */
+static gboolean _xfdashboard_windows_view_on_window_leave(XfdashboardWindowsView *self,
+															ClutterEvent *inEvent,
+															gpointer inUserData)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	ClutterActor						*liveWindow;
+	ClutterActor						*related;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(CLUTTER_IS_ACTOR(inUserData), CLUTTER_EVENT_PROPAGATE);
+
+	priv=self->priv;
+	liveWindow=CLUTTER_ACTOR(inUserData);
+
+	related=clutter_event_get_related(inEvent);
+	if(related && clutter_actor_contains(liveWindow, related)) return(CLUTTER_EVENT_PROPAGATE);
+
+	if(priv->hoverPreviewCandidate==liveWindow)
+	{
+		if(priv->hoverPreviewDelayID)
+		{
+			g_source_remove(priv->hoverPreviewDelayID);
+			priv->hoverPreviewDelayID=0;
+		}
+		priv->hoverPreviewCandidate=NULL;
+	}
+
+	/* Wait a moment, as the pointer may enter another window */
+	if(priv->hoverPreviewSource==liveWindow && !priv->hoverPreviewEndID)
+	{
+		priv->hoverPreviewEndID=g_timeout_add(HOVER_PREVIEW_END_DELAY, _xfdashboard_windows_view_hover_preview_on_end_delay, self);
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* A live window is destroyed */
+static void _xfdashboard_windows_view_on_window_destroy(XfdashboardWindowsView *self,
+														gpointer inUserData)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+	ClutterActor						*liveWindow;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+
+	priv=self->priv;
+	liveWindow=CLUTTER_ACTOR(inUserData);
+
+	if(priv->hoverPreviewCandidate==liveWindow)
+	{
+		if(priv->hoverPreviewDelayID)
+		{
+			g_source_remove(priv->hoverPreviewDelayID);
+			priv->hoverPreviewDelayID=0;
+		}
+		priv->hoverPreviewCandidate=NULL;
+	}
+
+	if(priv->hoverPreviewSource==liveWindow)
+	{
+		priv->hoverPreviewSource=NULL;
+		_xfdashboard_windows_view_hover_preview_dismiss(self, TRUE, TRUE);
+	}
+}
+
+/* A window was closed */
+static void _xfdashboard_windows_view_on_window_closed(XfdashboardWindowsView *self,
+														XfdashboardWindowTrackerWindow *inWindow,
+														gpointer inUserData)
+{
+	XfdashboardWindowsViewPrivate		*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+	g_return_if_fail(XFDASHBOARD_IS_WINDOW_TRACKER_WINDOW(inWindow));
+
+	priv=self->priv;
+
+	/* Remove its preview at once, as it has nothing left to show */
+	if(priv->hoverPreviewActor &&
+		xfdashboard_live_window_simple_get_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(priv->hoverPreviewActor))==inWindow)
+	{
+		_xfdashboard_windows_view_hover_preview_set_blur(self, 0.0f, TRUE);
+		_xfdashboard_windows_view_hover_preview_dismiss(self, FALSE, FALSE);
+	}
+}
+
 /* Create actor for wnck-window and connect signals */
 static XfdashboardLiveWindow* _xfdashboard_windows_view_create_actor(XfdashboardWindowsView *self,
 																		XfdashboardWindowTrackerWindow *inWindow)
@@ -1058,6 +1536,9 @@ static XfdashboardLiveWindow* _xfdashboard_windows_view_create_actor(Xfdashboard
 	g_signal_connect_swapped(actor, "close", G_CALLBACK(_xfdashboard_windows_view_on_window_close_clicked), self);
 	g_signal_connect_swapped(actor, "geometry-changed", G_CALLBACK(_xfdashboard_windows_view_on_window_geometry_changed), self);
 	g_signal_connect_swapped(actor, "visibility-changed", G_CALLBACK(_xfdashboard_windows_view_on_window_visibility_changed), self);
+	g_signal_connect_swapped(actor, "enter-event", G_CALLBACK(_xfdashboard_windows_view_on_window_enter), self);
+	g_signal_connect_swapped(actor, "leave-event", G_CALLBACK(_xfdashboard_windows_view_on_window_leave), self);
+	g_signal_connect_swapped(actor, "destroy", G_CALLBACK(_xfdashboard_windows_view_on_window_destroy), self);
 	xfdashboard_live_window_simple_set_window(XFDASHBOARD_LIVE_WINDOW_SIMPLE(actor), inWindow);
 
 	dragAction=xfdashboard_drag_action_new_with_source(CLUTTER_ACTOR(self));
@@ -2361,6 +2842,9 @@ static void _xfdashboard_windows_view_unmap(ClutterActor *inActor)
 	self=XFDASHBOARD_WINDOWS_VIEW(inActor);
 	priv=self->priv;
 
+	/* Remove hover preview at once */
+	_xfdashboard_windows_view_hover_preview_reset(self);
+
 	/* Call parent's virtual function */
 	clutterActorClass=CLUTTER_ACTOR_CLASS(xfdashboard_windows_view_parent_class);
 	if(clutterActorClass->unmap) clutterActorClass->unmap(inActor);
@@ -2387,6 +2871,8 @@ static void _xfdashboard_windows_view_dispose(GObject *inObject)
 	XfdashboardWindowsViewPrivate	*priv=XFDASHBOARD_WINDOWS_VIEW(self)->priv;
 
 	/* Release allocated resources */
+	_xfdashboard_windows_view_hover_preview_reset(self);
+
 	if(priv->closeAllWindows)
 	{
 		g_list_free_full(priv->closeAllWindows, g_object_unref);
@@ -2480,6 +2966,18 @@ static void _xfdashboard_windows_view_set_property(GObject *inObject,
 			xfdashboard_windows_view_set_center_windows(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_HOVER_PREVIEW_DELAY:
+			xfdashboard_windows_view_set_hover_preview_delay(self, g_value_get_uint(inValue));
+			break;
+
+		case PROP_HOVER_PREVIEW_SIZE:
+			xfdashboard_windows_view_set_hover_preview_size(self, g_value_get_float(inValue));
+			break;
+
+		case PROP_HOVER_PREVIEW_BLUR:
+			xfdashboard_windows_view_set_hover_preview_blur(self, g_value_get_float(inValue));
+			break;
+
 		case PROP_SCROLL_EVENT_CHANGES_WORKSPACE:
 			_xfdashboard_windows_view_set_scroll_event_changes_workspace(self, g_value_get_boolean(inValue));
 			break;
@@ -2522,6 +3020,18 @@ static void _xfdashboard_windows_view_get_property(GObject *inObject,
 
 		case PROP_CENTER_WINDOWS:
 			g_value_set_boolean(outValue, self->priv->centerWindows);
+			break;
+
+		case PROP_HOVER_PREVIEW_DELAY:
+			g_value_set_uint(outValue, self->priv->hoverPreviewDelay);
+			break;
+
+		case PROP_HOVER_PREVIEW_SIZE:
+			g_value_set_float(outValue, self->priv->hoverPreviewSize);
+			break;
+
+		case PROP_HOVER_PREVIEW_BLUR:
+			g_value_set_float(outValue, self->priv->hoverPreviewBlur);
 			break;
 
 		case PROP_SCROLL_EVENT_CHANGES_WORKSPACE:
@@ -2603,6 +3113,30 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 								FALSE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_DELAY]=
+		g_param_spec_uint("hover-preview-delay",
+							"Hover preview delay",
+							"Time in milliseconds the pointer must rest on a window before it is shown large in the center. 0 turns this off.",
+							0, 10000,
+							0,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_SIZE]=
+		g_param_spec_float("hover-preview-size",
+							"Hover preview size",
+							"Largest size of hover preview, as a fraction of the size of this view",
+							0.1f, 1.0f,
+							0.8f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_BLUR]=
+		g_param_spec_float("hover-preview-blur",
+							"Hover preview blur",
+							"Radius in pixels of the blur behind the hover preview",
+							0.0f, 64.0f,
+							14.0f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	XfdashboardWindowsViewProperties[PROP_PREVENT_UPSCALING]=
 		g_param_spec_boolean("prevent-upscaling",
 								"Prevent upscaling",
@@ -2637,6 +3171,9 @@ static void xfdashboard_windows_view_class_init(XfdashboardWindowsViewClass *kla
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_SPACING]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_PREVENT_UPSCALING]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_CENTER_WINDOWS]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_DELAY]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_SIZE]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_BLUR]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_FILTER_MONITOR_WINDOWS]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWindowsViewProperties[PROP_FILTER_WORKSPACE_WINDOWS]);
 
@@ -2926,6 +3463,15 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	priv->spacing=0.0f;
 	priv->preventUpscaling=FALSE;
 	priv->centerWindows=FALSE;
+	priv->hoverPreviewDelay=0;
+	priv->hoverPreviewSize=0.8f;
+	priv->hoverPreviewBlur=14.0f;
+	priv->hoverPreviewCandidate=NULL;
+	priv->hoverPreviewDelayID=0;
+	priv->hoverPreviewEndID=0;
+	priv->hoverPreviewSource=NULL;
+	priv->hoverPreviewActor=NULL;
+	priv->hoverPreviewBlurActor=NULL;
 	priv->selectedItem=NULL;
 	priv->isWindowsNumberShown=FALSE;
 	priv->isScrollEventChangingWorkspace=FALSE;
@@ -2995,6 +3541,11 @@ static void xfdashboard_windows_view_init(XfdashboardWindowsView *self)
 	g_signal_connect_swapped(priv->windowTracker,
 								"window-monitor-changed",
 								G_CALLBACK(_xfdashboard_windows_view_on_window_monitor_changed),
+								self);
+
+	g_signal_connect_swapped(priv->windowTracker,
+								"window-closed",
+								G_CALLBACK(_xfdashboard_windows_view_on_window_closed),
 								self);
 
 	/* If active workspace is already available then set up this view */
@@ -3104,5 +3655,89 @@ void xfdashboard_windows_view_set_prevent_upscaling(XfdashboardWindowsView *self
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_PREVENT_UPSCALING]);
+	}
+}
+
+/* Get/set delay before a hovered window is previewed */
+guint xfdashboard_windows_view_get_hover_preview_delay(XfdashboardWindowsView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), 0);
+
+	return(self->priv->hoverPreviewDelay);
+}
+
+void xfdashboard_windows_view_set_hover_preview_delay(XfdashboardWindowsView *self, guint inDelay)
+{
+	XfdashboardWindowsViewPrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->hoverPreviewDelay!=inDelay)
+	{
+		/* Set value */
+		priv->hoverPreviewDelay=inDelay;
+		if(priv->hoverPreviewDelay==0) _xfdashboard_windows_view_hover_preview_reset(self);
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_DELAY]);
+	}
+}
+
+/* Get/set largest size of hover preview */
+gfloat xfdashboard_windows_view_get_hover_preview_size(XfdashboardWindowsView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), 0.0f);
+
+	return(self->priv->hoverPreviewSize);
+}
+
+void xfdashboard_windows_view_set_hover_preview_size(XfdashboardWindowsView *self, const gfloat inSize)
+{
+	XfdashboardWindowsViewPrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+	g_return_if_fail(inSize>=0.1f && inSize<=1.0f);
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->hoverPreviewSize!=inSize)
+	{
+		/* Set value */
+		priv->hoverPreviewSize=inSize;
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_SIZE]);
+	}
+}
+
+/* Get/set blur radius behind hover preview */
+gfloat xfdashboard_windows_view_get_hover_preview_blur(XfdashboardWindowsView *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self), 0.0f);
+
+	return(self->priv->hoverPreviewBlur);
+}
+
+void xfdashboard_windows_view_set_hover_preview_blur(XfdashboardWindowsView *self, const gfloat inRadius)
+{
+	XfdashboardWindowsViewPrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_WINDOWS_VIEW(self));
+	g_return_if_fail(inRadius>=0.0f && inRadius<=64.0f);
+
+	priv=self->priv;
+
+	/* Set value if changed */
+	if(priv->hoverPreviewBlur!=inRadius)
+	{
+		/* Set value */
+		priv->hoverPreviewBlur=inRadius;
+
+		/* Notify about property change */
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWindowsViewProperties[PROP_HOVER_PREVIEW_BLUR]);
 	}
 }

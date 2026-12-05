@@ -38,6 +38,7 @@
 #include <libxfdashboard/background.h>
 #include <libxfdashboard/binding.h>
 #include <libxfdashboard/bindings-pool.h>
+#include <libxfdashboard/blur-effect.h>
 #include <libxfdashboard/box-layout.h>
 #include <libxfdashboard/button.h>
 #include <libxfdashboard/click-action.h>

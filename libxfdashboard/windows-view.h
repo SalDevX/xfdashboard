@@ -151,6 +151,15 @@ void xfdashboard_windows_view_set_spacing(XfdashboardWindowsView *self, const gf
 gboolean xfdashboard_windows_view_get_center_windows(XfdashboardWindowsView *self);
 void xfdashboard_windows_view_set_center_windows(XfdashboardWindowsView *self, gboolean inCenterWindows);
 
+guint xfdashboard_windows_view_get_hover_preview_delay(XfdashboardWindowsView *self);
+void xfdashboard_windows_view_set_hover_preview_delay(XfdashboardWindowsView *self, guint inDelay);
+
+gfloat xfdashboard_windows_view_get_hover_preview_size(XfdashboardWindowsView *self);
+void xfdashboard_windows_view_set_hover_preview_size(XfdashboardWindowsView *self, const gfloat inSize);
+
+gfloat xfdashboard_windows_view_get_hover_preview_blur(XfdashboardWindowsView *self);
+void xfdashboard_windows_view_set_hover_preview_blur(XfdashboardWindowsView *self, const gfloat inRadius);
+
 gboolean xfdashboard_windows_view_get_prevent_upscaling(XfdashboardWindowsView *self);
 void xfdashboard_windows_view_set_prevent_upscaling(XfdashboardWindowsView *self, gboolean inPreventUpscaling);
 
