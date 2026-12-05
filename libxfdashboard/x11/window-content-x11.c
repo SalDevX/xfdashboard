@@ -52,6 +52,7 @@
 #include <libxfdashboard/settings.h>
 #include <libxfdashboard/enums.h>
 #include <libxfdashboard/debug.h>
+#include <libxfdashboard/live-window-simple.h>
 
 
 /* Definitions */
@@ -1963,6 +1964,140 @@ static void _xfdashboard_window_content_x11_set_window(XfdashboardWindowContentX
 
 /* IMPLEMENTATION: ClutterContent */
 
+/* Rounded corners are cut out in the fragment shader. Texture coordinates of
+ * layer 0 are mapped to the position in the actor (xfd_map), which is tested
+ * against a rounded rectangle (xfd_mask, xfd_radius) with a smooth edge.
+ */
+static const gchar *_xfdashboard_window_content_x11_rounded_declarations=
+	"uniform vec4 xfd_map;\n"
+	"uniform vec4 xfd_mask;\n"
+	"uniform float xfd_radius;\n";
+
+static const gchar *_xfdashboard_window_content_x11_rounded_code=
+	"vec2 xfd_pos=cogl_tex_coord0_in.st*xfd_map.xy+xfd_map.zw;\n"
+	"vec2 xfd_half=(xfd_mask.zw-xfd_mask.xy)*0.5;\n"
+	"vec2 xfd_q=abs(xfd_pos-(xfd_mask.xy+xfd_half))-(xfd_half-vec2(xfd_radius));\n"
+	"float xfd_d=length(max(xfd_q, 0.0))+min(max(xfd_q.x, xfd_q.y), 0.0)-xfd_radius;\n"
+	"cogl_color_out*=clamp(0.5-xfd_d, 0.0, 1.0);\n";
+
+/* Get radius of rounded corners set at live window showing this content */
+static gfloat _xfdashboard_window_content_x11_get_corner_radius(ClutterActor *inActor,
+																const ClutterActorBox *inBox)
+{
+	ClutterActor					*parent;
+	gfloat							radius;
+
+	parent=clutter_actor_get_parent(inActor);
+	if(!parent || !XFDASHBOARD_IS_LIVE_WINDOW_SIMPLE(parent)) return(0.0f);
+
+	radius=xfdashboard_live_window_simple_get_window_corner_radius(XFDASHBOARD_LIVE_WINDOW_SIMPLE(parent));
+	radius=MIN(radius, MIN(inBox->x2-inBox->x1, inBox->y2-inBox->y1)/2.0f);
+	if(radius<=0.0f || !clutter_feature_available(CLUTTER_FEATURE_SHADERS_GLSL)) return(0.0f);
+
+	return(radius);
+}
+
+static CoglPipelineFilter _xfdashboard_window_content_x11_get_cogl_filter(ClutterScalingFilter inFilter, gboolean inIsMinFilter)
+{
+	switch(inFilter)
+	{
+		case CLUTTER_SCALING_FILTER_NEAREST:
+			return(COGL_PIPELINE_FILTER_NEAREST);
+
+		case CLUTTER_SCALING_FILTER_TRILINEAR:
+			return(inIsMinFilter ? COGL_PIPELINE_FILTER_LINEAR_MIPMAP_LINEAR : COGL_PIPELINE_FILTER_LINEAR);
+
+		default:
+			return(COGL_PIPELINE_FILTER_LINEAR);
+	}
+}
+
+/* Add a paint node drawing a texture into a box with rounded corners of mask box */
+static void _xfdashboard_window_content_x11_add_rounded_node(ClutterPaintNode *inRootNode,
+																const gchar *inName,
+																CoglTexture *inTexture,
+																const ClutterColor *inColor,
+																ClutterScalingFilter inMinFilter,
+																ClutterScalingFilter inMagFilter,
+																const ClutterActorBox *inBox,
+																const ClutterActorBox *inCoords,
+																const ClutterActorBox *inMask,
+																gfloat inRadius)
+{
+	static CoglPipeline				*basePipeline=NULL;
+	CoglPipeline					*pipeline;
+	ClutterPaintNode				*node;
+	gfloat							scaleX, scaleY;
+	gfloat							map[4];
+	gfloat							mask[4];
+
+	if(G_UNLIKELY(!basePipeline))
+	{
+		CoglSnippet					*snippet;
+
+		basePipeline=cogl_pipeline_new(clutter_backend_get_cogl_context(clutter_get_default_backend()));
+		cogl_pipeline_set_layer_null_texture(basePipeline, 0, COGL_TEXTURE_TYPE_2D);
+		cogl_pipeline_set_layer_wrap_mode(basePipeline, 0, COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE);
+
+		snippet=cogl_snippet_new(COGL_SNIPPET_HOOK_FRAGMENT,
+									_xfdashboard_window_content_x11_rounded_declarations,
+									_xfdashboard_window_content_x11_rounded_code);
+		cogl_pipeline_add_snippet(basePipeline, snippet);
+		cogl_object_unref(snippet);
+	}
+
+	/* Map texture coordinates to position in actor */
+	scaleX=(inBox->x2-inBox->x1)/MAX(inCoords->x2-inCoords->x1, 0.000001f);
+	scaleY=(inBox->y2-inBox->y1)/MAX(inCoords->y2-inCoords->y1, 0.000001f);
+	map[0]=scaleX;
+	map[1]=scaleY;
+	map[2]=inBox->x1-(inCoords->x1*scaleX);
+	map[3]=inBox->y1-(inCoords->y1*scaleY);
+
+	mask[0]=inMask->x1;
+	mask[1]=inMask->y1;
+	mask[2]=inMask->x2;
+	mask[3]=inMask->y2;
+
+	pipeline=cogl_pipeline_copy(basePipeline);
+	cogl_pipeline_set_layer_texture(pipeline, 0, inTexture);
+	cogl_pipeline_set_layer_filters(pipeline,
+									0,
+									_xfdashboard_window_content_x11_get_cogl_filter(inMinFilter, TRUE),
+									_xfdashboard_window_content_x11_get_cogl_filter(inMagFilter, FALSE));
+	cogl_pipeline_set_color4ub(pipeline, inColor->red, inColor->green, inColor->blue, inColor->alpha);
+	cogl_pipeline_set_uniform_float(pipeline, cogl_pipeline_get_uniform_location(pipeline, "xfd_map"), 4, 1, map);
+	cogl_pipeline_set_uniform_float(pipeline, cogl_pipeline_get_uniform_location(pipeline, "xfd_mask"), 4, 1, mask);
+	cogl_pipeline_set_uniform_1f(pipeline, cogl_pipeline_get_uniform_location(pipeline, "xfd_radius"), inRadius);
+
+	node=clutter_pipeline_node_new(pipeline);
+	clutter_paint_node_set_name(node, inName);
+	clutter_paint_node_add_texture_rectangle(node, inBox, inCoords->x1, inCoords->y1, inCoords->x2, inCoords->y2);
+	clutter_paint_node_add_child(inRootNode, node);
+	clutter_paint_node_unref(node);
+
+	cogl_object_unref(pipeline);
+}
+
+/* Get a texture of one white pixel to draw colored rounded boxes */
+static CoglTexture* _xfdashboard_window_content_x11_get_white_texture(void)
+{
+	static CoglTexture				*texture=NULL;
+	static const guint8				white[4]={ 0xff, 0xff, 0xff, 0xff };
+
+	if(G_UNLIKELY(!texture))
+	{
+		texture=COGL_TEXTURE(cogl_texture_2d_new_from_data(clutter_backend_get_cogl_context(clutter_get_default_backend()),
+															1, 1,
+															COGL_PIXEL_FORMAT_RGBA_8888_PRE,
+															4,
+															white,
+															NULL));
+	}
+
+	return(texture);
+}
+
 /* Paint texture */
 static void _xdashboard_window_content_clutter_content_iface_paint_content(ClutterContent *inContent,
 																			ClutterActor *inActor,
@@ -1979,6 +2114,7 @@ static void _xdashboard_window_content_clutter_content_iface_paint_content(Clutt
 	guint8									opacity;
 	ClutterColor							outlineColor;
 	ClutterActorBox							outlinePath;
+	gfloat									cornerRadius;
 
 	/* Check if we have a texture to paint */
 	if(priv->texture==NULL) return;
@@ -2007,11 +2143,30 @@ static void _xdashboard_window_content_clutter_content_iface_paint_content(Clutt
 		backgroundColor.alpha=opacity;
 
 		/* Draw background */
-		node=clutter_color_node_new(&backgroundColor);
-		clutter_paint_node_set_name(node, "fallback-background");
-		clutter_paint_node_add_rectangle(node, &outlineBox);
-		clutter_paint_node_add_child(inRootNode, node);
-		clutter_paint_node_unref(node);
+		cornerRadius=_xfdashboard_window_content_x11_get_corner_radius(inActor, &outlineBox);
+		if(cornerRadius>0.0f && _xfdashboard_window_content_x11_get_white_texture())
+		{
+			ClutterActorBox			fullCoords={ 0.0f, 0.0f, 1.0f, 1.0f };
+
+			_xfdashboard_window_content_x11_add_rounded_node(inRootNode,
+																"fallback-background",
+																_xfdashboard_window_content_x11_get_white_texture(),
+																&backgroundColor,
+																CLUTTER_SCALING_FILTER_NEAREST,
+																CLUTTER_SCALING_FILTER_NEAREST,
+																&outlineBox,
+																&fullCoords,
+																&outlineBox,
+																cornerRadius);
+		}
+			else
+			{
+				node=clutter_color_node_new(&backgroundColor);
+				clutter_paint_node_set_name(node, "fallback-background");
+				clutter_paint_node_add_rectangle(node, &outlineBox);
+				clutter_paint_node_add_child(inRootNode, node);
+				clutter_paint_node_unref(node);
+			}
 	}
 
 	/* Determine actor box allocation to draw texture into when unmapped window
@@ -2153,17 +2308,36 @@ static void _xdashboard_window_content_clutter_content_iface_paint_content(Clutt
 		}
 	}
 
-	/* Set up paint nodes for texture */
-	node=clutter_texture_node_new(priv->texture, &color, minFilter, magFilter);
-	clutter_paint_node_set_name(node, G_OBJECT_TYPE_NAME(self));
-	clutter_paint_node_add_texture_rectangle(node,
-												&textureAllocationBox,
-												textureCoordBox.x1,
-												textureCoordBox.y1,
-												textureCoordBox.x2,
-												textureCoordBox.y2);
-	clutter_paint_node_add_child(inRootNode, node);
-	clutter_paint_node_unref(node);
+	/* Set up paint nodes for texture. A window image gets rounded corners
+	 * if the live window showing it wants them.
+	 */
+	cornerRadius=(priv->isFallback ? 0.0f : _xfdashboard_window_content_x11_get_corner_radius(inActor, &outlineBox));
+	if(cornerRadius>0.0f)
+	{
+		_xfdashboard_window_content_x11_add_rounded_node(inRootNode,
+															G_OBJECT_TYPE_NAME(self),
+															priv->texture,
+															&color,
+															minFilter,
+															magFilter,
+															&textureAllocationBox,
+															&textureCoordBox,
+															&outlineBox,
+															cornerRadius);
+	}
+		else
+		{
+			node=clutter_texture_node_new(priv->texture, &color, minFilter, magFilter);
+			clutter_paint_node_set_name(node, G_OBJECT_TYPE_NAME(self));
+			clutter_paint_node_add_texture_rectangle(node,
+														&textureAllocationBox,
+														textureCoordBox.x1,
+														textureCoordBox.y1,
+														textureCoordBox.x2,
+														textureCoordBox.y2);
+			clutter_paint_node_add_child(inRootNode, node);
+			clutter_paint_node_unref(node);
+		}
 
 	/* No outline to draw */
 	if(priv->outlineWidth<=0.0f) return;

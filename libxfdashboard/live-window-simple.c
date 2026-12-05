@@ -45,6 +45,7 @@ struct _XfdashboardLiveWindowSimplePrivate
 	gboolean								isVisible;
 	ClutterActor							*actorWindow;
 	gboolean								destroyOnClose;
+	gfloat									windowCornerRadius;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE(XfdashboardLiveWindowSimple,
@@ -59,6 +60,7 @@ enum
 	PROP_WINDOW,
 	PROP_DISPLAY_TYPE,
 	PROP_DESTROY_ON_CLOSE,
+	PROP_WINDOW_CORNER_RADIUS,
 
 	PROP_LAST
 };
@@ -453,6 +455,10 @@ static void _xfdashboard_live_window_simple_set_property(GObject *inObject,
 			xfdashboard_live_window_simple_set_destroy_on_close(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_WINDOW_CORNER_RADIUS:
+			xfdashboard_live_window_simple_set_window_corner_radius(self, g_value_get_float(inValue));
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -478,6 +484,10 @@ static void _xfdashboard_live_window_simple_get_property(GObject *inObject,
 
 		case PROP_DESTROY_ON_CLOSE:
 			g_value_set_boolean(outValue, self->priv->destroyOnClose);
+			break;
+
+		case PROP_WINDOW_CORNER_RADIUS:
+			g_value_set_float(outValue, self->priv->windowCornerRadius);
 			break;
 
 		default:
@@ -528,10 +538,19 @@ static void xfdashboard_live_window_simple_class_init(XfdashboardLiveWindowSimpl
 								TRUE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
+	XfdashboardLiveWindowSimpleProperties[PROP_WINDOW_CORNER_RADIUS]=
+		g_param_spec_float("window-corner-radius",
+							"Window corner radius",
+							"Radius in pixels of the rounded corners of the window image. 0 draws square corners",
+							0.0f, G_MAXFLOAT,
+							0.0f,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
 	g_object_class_install_properties(gobjectClass, PROP_LAST, XfdashboardLiveWindowSimpleProperties);
 
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardLiveWindowSimpleProperties[PROP_DISPLAY_TYPE]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardLiveWindowSimpleProperties[PROP_WINDOW_CORNER_RADIUS]);
 
 	/* Define signals */
 	XfdashboardLiveWindowSimpleSignals[SIGNAL_GEOMETRY_CHANGED]=
@@ -585,7 +604,8 @@ static void xfdashboard_live_window_simple_init(XfdashboardLiveWindowSimple *sel
 	priv->window=NULL;
 	priv->displayType=XFDASHBOARD_LIVE_WINDOW_SIMPLE_DISPLAY_TYPE_LIVE_PREVIEW;
 	priv->destroyOnClose=TRUE;
-	
+	priv->windowCornerRadius=0.0f;
+
 
 	/* Set up child actors (order is important) */
 	priv->actorWindow=clutter_actor_new();
@@ -728,5 +748,33 @@ void xfdashboard_live_window_simple_set_destroy_on_close(XfdashboardLiveWindowSi
 
 		/* Notify about property change */
 		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardLiveWindowSimpleProperties[PROP_DESTROY_ON_CLOSE]);
+	}
+}
+
+/* Get/set radius of rounded corners of window image */
+gfloat xfdashboard_live_window_simple_get_window_corner_radius(XfdashboardLiveWindowSimple *self)
+{
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WINDOW_SIMPLE(self), 0.0f);
+
+	return(self->priv->windowCornerRadius);
+}
+
+void xfdashboard_live_window_simple_set_window_corner_radius(XfdashboardLiveWindowSimple *self, const gfloat inRadius)
+{
+	XfdashboardLiveWindowSimplePrivate	*priv;
+
+	g_return_if_fail(XFDASHBOARD_IS_LIVE_WINDOW_SIMPLE(self));
+	g_return_if_fail(inRadius>=0.0f);
+
+	priv=self->priv;
+
+	if(priv->windowCornerRadius!=inRadius)
+	{
+		priv->windowCornerRadius=inRadius;
+
+		/* The window image reads it when painting */
+		clutter_actor_queue_redraw(priv->actorWindow);
+
+		g_object_notify_by_pspec(G_OBJECT(self), XfdashboardLiveWindowSimpleProperties[PROP_WINDOW_CORNER_RADIUS]);
 	}
 }

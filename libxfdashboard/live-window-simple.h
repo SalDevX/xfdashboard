@@ -101,6 +101,9 @@ void xfdashboard_live_window_simple_set_display_type(XfdashboardLiveWindowSimple
 gboolean xfdashboard_live_window_simple_get_destroy_on_close(XfdashboardLiveWindowSimple *self);
 void xfdashboard_live_window_simple_set_destroy_on_close(XfdashboardLiveWindowSimple *self, gboolean inDestroyOnClose);
 
+gfloat xfdashboard_live_window_simple_get_window_corner_radius(XfdashboardLiveWindowSimple *self);
+void xfdashboard_live_window_simple_set_window_corner_radius(XfdashboardLiveWindowSimple *self, const gfloat inRadius);
+
 G_END_DECLS
 
 #endif	/* __LIBXFDASHBOARD_LIVE_WINDOW_SIMPLE__ */

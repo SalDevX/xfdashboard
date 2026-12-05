@@ -151,6 +151,7 @@ XfdashboardWindowsView
 XfdashboardLiveWindowSimple.hover-preview
 {
 	background-type: none;
+	window-corner-radius: 16.0;
 }
 
 XfdashboardApplicationsView
@@ -197,6 +198,17 @@ XfdashboardWindowsView XfdashboardLiveWindow:hover,
 XfdashboardWindowsView XfdashboardLiveWindow:selected
 {
 	background-type: none;
+}
+
+/* Rounded corners of window images */
+XfdashboardWindowsView XfdashboardLiveWindow
+{
+	window-corner-radius: 12.0;
+}
+
+XfdashboardLiveWorkspace XfdashboardLiveWindowSimple
+{
+	window-corner-radius: 3.0;
 }
 
 XfdashboardLiveWindow XfdashboardButton.title,
