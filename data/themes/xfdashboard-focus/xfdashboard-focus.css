@@ -180,6 +180,7 @@ XfdashboardWindowContent
 	unmapped-window-icon-x-scale: 2.0;
 	unmapped-window-icon-y-scale: 2.0;
 	unmapped-window-icon-anchor-point: center;
+	outline-width: 0.0;
 }
 
 XfdashboardLiveWindow
@@ -188,26 +189,14 @@ XfdashboardLiveWindow
 	close-padding: 10.0;
 }
 
-XfdashboardWindowsView XfdashboardLiveWindow
-{
-	background-type: outline;
-	outline-color: #ffffff20;
-	outline-width: 1.0;
-}
-
-/* No coloured frame on the selected window, its title shows the selection */
+/* No frames around windows. The title of the selected window shows the
+ * selection.
+ */
+XfdashboardWindowsView XfdashboardLiveWindow,
+XfdashboardWindowsView XfdashboardLiveWindow:hover,
 XfdashboardWindowsView XfdashboardLiveWindow:selected
 {
-	background-type: outline;
-	outline-color: #ffffff20;
-	outline-width: 1.0;
-}
-
-XfdashboardWindowsView XfdashboardLiveWindow:hover
-{
-	background-type: outline;
-	outline-color: #ffffffb0;
-	outline-width: 2.0;
+	background-type: none;
 }
 
 XfdashboardLiveWindow XfdashboardButton.title,

@@ -2121,6 +2121,9 @@ static void _xdashboard_window_content_clutter_content_iface_paint_content(Clutt
 	clutter_paint_node_add_child(inRootNode, node);
 	clutter_paint_node_unref(node);
 
+	/* No outline to draw */
+	if(priv->outlineWidth<=0.0f) return;
+
 	/* Draw outline (color is depending is texture is fallback or not.
 	 * That should be done last to get outline always visible
 	 */
@@ -2229,6 +2232,8 @@ static void _xfdashboard_window_content_x11_stylable_get_stylable_properties(Xfd
 	xfdashboard_stylable_add_stylable_property(self, ioStylableProperties, "unmapped-window-icon-x-scale");
 	xfdashboard_stylable_add_stylable_property(self, ioStylableProperties, "unmapped-window-icon-y-scale");
 	xfdashboard_stylable_add_stylable_property(self, ioStylableProperties, "unmapped-window-icon-anchor-point");
+	xfdashboard_stylable_add_stylable_property(self, ioStylableProperties, "outline-color");
+	xfdashboard_stylable_add_stylable_property(self, ioStylableProperties, "outline-width");
 }
 
 /* Get/set style classes of stage */
