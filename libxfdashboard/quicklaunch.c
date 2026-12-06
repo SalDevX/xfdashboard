@@ -2893,6 +2893,10 @@ static void _xfdashboard_quicklaunch_dispose(GObject *inObject)
 
 	if(priv->appTracker)
 	{
+		/* The tracker is shared and outlives this actor, e.g. when the
+		 * theme is changed, so do not leave our handler connected to it.
+		 */
+		g_signal_handlers_disconnect_by_data(priv->appTracker, inObject);
 		g_object_unref(priv->appTracker);
 		priv->appTracker=NULL;
 	}
