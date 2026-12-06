@@ -669,5 +669,8 @@ void xfdashboard_recently_used_search_provider_init(XfdashboardRecentlyUsedSearc
 	self->priv=priv=xfdashboard_recently_used_search_provider_get_instance_private(self);
 
 	/* Set up default values */
-	priv->recentManager=gtk_recent_manager_get_default();
+	/* The default manager is owned by GTK, so take our own reference
+	 * for the one released in dispose.
+	 */
+	priv->recentManager=GTK_RECENT_MANAGER(g_object_ref(gtk_recent_manager_get_default()));
 }
