@@ -238,6 +238,25 @@ static void _xfdashboard_workspace_selector_cancel_hover(XfdashboardWorkspaceSel
 	priv->hoverWorkspace=NULL;
 }
 
+/* Check if a mouse button is held, e.g. while a window is dragged. Crossing
+ * events carry no button state, and a drag sends its own enter events, so ask
+ * the pointer device.
+ */
+static gboolean _xfdashboard_workspace_selector_is_button_held(void)
+{
+	ClutterDeviceManager					*deviceManager;
+	ClutterInputDevice						*pointer;
+
+	deviceManager=clutter_device_manager_get_default();
+	if(!deviceManager) return(FALSE);
+
+	pointer=clutter_device_manager_get_core_device(deviceManager, CLUTTER_POINTER_DEVICE);
+	if(!pointer) return(FALSE);
+
+	return((clutter_input_device_get_modifier_state(pointer) &
+			(CLUTTER_BUTTON1_MASK | CLUTTER_BUTTON2_MASK | CLUTTER_BUTTON3_MASK))!=0);
+}
+
 /* Pointer stayed long enough on a workspace so make it the active one.
  * Unlike a click, the dashboard stays open.
  */
@@ -257,7 +276,9 @@ static gboolean _xfdashboard_workspace_selector_on_hover_timeout(gpointer inUser
 	if(priv->hoverWorkspace && XFDASHBOARD_IS_LIVE_WORKSPACE(priv->hoverWorkspace))
 	{
 		workspace=xfdashboard_live_workspace_get_workspace(XFDASHBOARD_LIVE_WORKSPACE(priv->hoverWorkspace));
-		if(workspace && workspace!=priv->activeWorkspace)
+		if(workspace &&
+			workspace!=priv->activeWorkspace &&
+			!_xfdashboard_workspace_selector_is_button_held())
 		{
 			xfdashboard_window_tracker_workspace_activate(workspace);
 		}
@@ -288,7 +309,7 @@ static gboolean _xfdashboard_workspace_selector_on_workspace_enter(ClutterActor 
 
 	/* Do nothing if turned off or while a button is held, e.g. dragging a window */
 	if(!priv->hoverActivateDelay ||
-		(clutter_event_get_state(inEvent) & (CLUTTER_BUTTON1_MASK | CLUTTER_BUTTON2_MASK | CLUTTER_BUTTON3_MASK)))
+		_xfdashboard_workspace_selector_is_button_held())
 	{
 		return(CLUTTER_EVENT_PROPAGATE);
 	}
