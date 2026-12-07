@@ -22,6 +22,7 @@ XfdashboardWorkspaceSelector
 {
 	orientation: horizontal;
 	allow-workspace-changes: true;
+	hover-activate-delay: 300;
 	spacing: 14.0;
 	max-fraction: 0.14;
 	using-fraction: true;

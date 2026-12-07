@@ -55,6 +55,7 @@ struct _XfdashboardWorkspaceSelectorPrivate
 	gboolean							usingFraction;
 	gboolean							showCurrentMonitorOnly;
 	gboolean							allowWorkspaceChanges;
+	guint								hoverActivateDelay;
 
 	/* Instance related */
 	XfdashboardWindowTracker			*windowTracker;
@@ -63,6 +64,9 @@ struct _XfdashboardWorkspaceSelectorPrivate
 	ClutterActor						*addButton;
 	gboolean							addVisible;
 	guint								addTimeoutID;
+
+	ClutterActor						*hoverWorkspace;
+	guint								hoverTimeoutID;
 };
 
 G_DEFINE_TYPE_WITH_CODE(XfdashboardWorkspaceSelector,
@@ -87,6 +91,8 @@ enum
 	PROP_SHOW_CURRENT_MONITOR_ONLY,
 
 	PROP_ALLOW_WORKSPACE_CHANGES,
+
+	PROP_HOVER_ACTIVATE_DELAY,
 
 	PROP_LAST
 };
@@ -217,12 +223,111 @@ static gboolean _xfdashboard_workspace_selector_on_pointer_left(XfdashboardWorks
 	return(CLUTTER_EVENT_PROPAGATE);
 }
 
+/* Stop waiting to activate the workspace under the pointer */
+static void _xfdashboard_workspace_selector_cancel_hover(XfdashboardWorkspaceSelector *self)
+{
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+
+	priv=self->priv;
+
+	if(priv->hoverTimeoutID)
+	{
+		g_source_remove(priv->hoverTimeoutID);
+		priv->hoverTimeoutID=0;
+	}
+	priv->hoverWorkspace=NULL;
+}
+
+/* Pointer stayed long enough on a workspace so make it the active one.
+ * Unlike a click, the dashboard stays open.
+ */
+static gboolean _xfdashboard_workspace_selector_on_hover_timeout(gpointer inUserData)
+{
+	XfdashboardWorkspaceSelector			*self;
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+	XfdashboardWindowTrackerWorkspace		*workspace;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(inUserData), G_SOURCE_REMOVE);
+
+	self=XFDASHBOARD_WORKSPACE_SELECTOR(inUserData);
+	priv=self->priv;
+
+	priv->hoverTimeoutID=0;
+
+	if(priv->hoverWorkspace && XFDASHBOARD_IS_LIVE_WORKSPACE(priv->hoverWorkspace))
+	{
+		workspace=xfdashboard_live_workspace_get_workspace(XFDASHBOARD_LIVE_WORKSPACE(priv->hoverWorkspace));
+		if(workspace && workspace!=priv->activeWorkspace)
+		{
+			xfdashboard_window_tracker_workspace_activate(workspace);
+		}
+	}
+	priv->hoverWorkspace=NULL;
+
+	return(G_SOURCE_REMOVE);
+}
+
+/* Pointer entered a live workspace */
+static gboolean _xfdashboard_workspace_selector_on_workspace_enter(ClutterActor *inActor,
+																	ClutterEvent *inEvent,
+																	gpointer inUserData)
+{
+	XfdashboardWorkspaceSelector			*self;
+	XfdashboardWorkspaceSelectorPrivate		*priv;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_LIVE_WORKSPACE(inActor), CLUTTER_EVENT_PROPAGATE);
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(inUserData), CLUTTER_EVENT_PROPAGATE);
+
+	self=XFDASHBOARD_WORKSPACE_SELECTOR(inUserData);
+	priv=self->priv;
+
+	/* Moving between this workspace and its children keeps the timer running */
+	if(priv->hoverWorkspace==inActor) return(CLUTTER_EVENT_PROPAGATE);
+
+	_xfdashboard_workspace_selector_cancel_hover(self);
+
+	/* Do nothing if turned off or while a button is held, e.g. dragging a window */
+	if(!priv->hoverActivateDelay ||
+		(clutter_event_get_state(inEvent) & (CLUTTER_BUTTON1_MASK | CLUTTER_BUTTON2_MASK | CLUTTER_BUTTON3_MASK)))
+	{
+		return(CLUTTER_EVENT_PROPAGATE);
+	}
+
+	priv->hoverWorkspace=inActor;
+	priv->hoverTimeoutID=g_timeout_add(priv->hoverActivateDelay, _xfdashboard_workspace_selector_on_hover_timeout, self);
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
+/* Pointer left a live workspace or one of its children */
+static gboolean _xfdashboard_workspace_selector_on_workspace_leave(ClutterActor *inActor,
+																	ClutterEvent *inEvent,
+																	gpointer inUserData)
+{
+	XfdashboardWorkspaceSelector			*self;
+	ClutterActor							*related;
+
+	g_return_val_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(inUserData), CLUTTER_EVENT_PROPAGATE);
+
+	self=XFDASHBOARD_WORKSPACE_SELECTOR(inUserData);
+
+	related=clutter_event_get_related(inEvent);
+	if(self->priv->hoverWorkspace==inActor &&
+		(!related || !clutter_actor_contains(inActor, related)))
+	{
+		_xfdashboard_workspace_selector_cancel_hover(self);
+	}
+
+	return(CLUTTER_EVENT_PROPAGATE);
+}
+
 /* Application will be suspended so hide add button */
 static void _xfdashboard_workspace_selector_on_suspend(XfdashboardWorkspaceSelector *self, gpointer inUserData)
 {
 	g_return_if_fail(XFDASHBOARD_IS_WORKSPACE_SELECTOR(self));
 
 	_xfdashboard_workspace_selector_set_add_visible(self, FALSE);
+	_xfdashboard_workspace_selector_cancel_hover(self);
 }
 
 /* Button to add a workspace was clicked */
@@ -598,6 +703,10 @@ static void _xfdashboard_workspace_selector_on_workspace_removed(XfdashboardWork
 
 	/* Iterate through children and find workspace to destroy */
 	liveWorkspace=_xfdashboard_workspace_selector_find_actor_for_workspace(self, inWorkspace);
+	if(liveWorkspace && self->priv->hoverWorkspace==CLUTTER_ACTOR(liveWorkspace))
+	{
+		_xfdashboard_workspace_selector_cancel_hover(self);
+	}
 	if(liveWorkspace) xfdashboard_actor_destroy(CLUTTER_ACTOR(liveWorkspace));
 }
 
@@ -638,6 +747,8 @@ static void _xfdashboard_workspace_selector_on_workspace_added(XfdashboardWorksp
 	}
 	g_signal_connect_swapped(actor, "clicked", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_clicked), self);
 	g_signal_connect_swapped(actor, "close", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_close), self);
+	g_signal_connect(actor, "enter-event", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_enter), self);
+	g_signal_connect(actor, "leave-event", G_CALLBACK(_xfdashboard_workspace_selector_on_workspace_leave), self);
 	xfdashboard_live_workspace_set_allow_close(XFDASHBOARD_LIVE_WORKSPACE(actor), priv->allowWorkspaceChanges);
 	clutter_actor_insert_child_at_index(CLUTTER_ACTOR(self), actor, index);
 
@@ -1384,6 +1495,8 @@ static void _xfdashboard_workspace_selector_dispose(GObject *inObject)
 		priv->addTimeoutID=0;
 	}
 
+	_xfdashboard_workspace_selector_cancel_hover(self);
+
 	if(priv->addButton)
 	{
 		clutter_actor_destroy(priv->addButton);
@@ -1441,6 +1554,15 @@ static void _xfdashboard_workspace_selector_set_property(GObject *inObject,
 			xfdashboard_workspace_selector_set_allow_workspace_changes(self, g_value_get_boolean(inValue));
 			break;
 
+		case PROP_HOVER_ACTIVATE_DELAY:
+			if(self->priv->hoverActivateDelay!=g_value_get_uint(inValue))
+			{
+				self->priv->hoverActivateDelay=g_value_get_uint(inValue);
+				if(!self->priv->hoverActivateDelay) _xfdashboard_workspace_selector_cancel_hover(self);
+				g_object_notify_by_pspec(G_OBJECT(self), XfdashboardWorkspaceSelectorProperties[PROP_HOVER_ACTIVATE_DELAY]);
+			}
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -1485,6 +1607,10 @@ static void _xfdashboard_workspace_selector_get_property(GObject *inObject,
 			g_value_set_boolean(outValue, priv->allowWorkspaceChanges);
 			break;
 
+		case PROP_HOVER_ACTIVATE_DELAY:
+			g_value_set_uint(outValue, priv->hoverActivateDelay);
+			break;
+
 		default:
 			G_OBJECT_WARN_INVALID_PROPERTY_ID(inObject, inPropID, inSpec);
 			break;
@@ -1517,6 +1643,14 @@ static void xfdashboard_workspace_selector_class_init(XfdashboardWorkspaceSelect
 								"Whether workspaces can be closed and, at horizontal orientation, added",
 								FALSE,
 								G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
+
+	XfdashboardWorkspaceSelectorProperties[PROP_HOVER_ACTIVATE_DELAY]=
+		g_param_spec_uint("hover-activate-delay",
+							"Hover activate delay",
+							"Milliseconds the pointer must stay on a workspace to make it the active one, 0 turns it off",
+							0, G_MAXUINT,
+							0,
+							G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS);
 
 	XfdashboardWorkspaceSelectorProperties[PROP_SPACING]=
 		g_param_spec_float("spacing",
@@ -1569,6 +1703,7 @@ static void xfdashboard_workspace_selector_class_init(XfdashboardWorkspaceSelect
 	/* Define stylable properties */
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_SPACING]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_ALLOW_WORKSPACE_CHANGES]);
+	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_HOVER_ACTIVATE_DELAY]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_ORIENTATION]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_MAX_SIZE]);
 	xfdashboard_actor_install_stylable_property(actorClass, XfdashboardWorkspaceSelectorProperties[PROP_MAX_FRACTION]);
@@ -1595,6 +1730,9 @@ static void xfdashboard_workspace_selector_init(XfdashboardWorkspaceSelector *se
 	priv->maxFraction=DEFAULT_MAX_FRACTION;
 	priv->usingFraction=DEFAULT_USING_FRACTION;
 	priv->showCurrentMonitorOnly=FALSE;
+	priv->hoverActivateDelay=0;
+	priv->hoverWorkspace=NULL;
+	priv->hoverTimeoutID=0;
 
 	/* Set up this actor */
 	clutter_actor_set_reactive(CLUTTER_ACTOR(self), TRUE);
