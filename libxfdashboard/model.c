@@ -706,6 +706,8 @@ void xfdashboard_model_remove_all(XfdashboardModel *self)
 	 */
 	while(!g_sequence_iter_is_end(iter->priv->iter))
 	{
+		GSequenceIter				*nextIter;
+
 		/* Emit signal before removal to give signal handlers a changed
 		 * to access the data at iterator a last time.
 		 */
@@ -723,11 +725,17 @@ void xfdashboard_model_remove_all(XfdashboardModel *self)
 			(priv->freeDataCallback)(oldData);
 		}
 
+		/* Find the next item before removing this one: g_sequence_remove()
+		 * frees the iterator, so stepping from it afterwards reads freed
+		 * memory, which crashed once that memory had been reused.
+		 */
+		nextIter=g_sequence_iter_next(iter->priv->iter);
+
 		/* Remove data from model's data */
 		g_sequence_remove(iter->priv->iter);
 
 		/* Move iterator to next item in model's data */
-		iter->priv->iter=g_sequence_iter_next(iter->priv->iter);
+		iter->priv->iter=nextIter;
 	}
 
 	/* Release allocated resources */
