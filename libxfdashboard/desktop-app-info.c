@@ -27,6 +27,7 @@
 #include <libxfdashboard/desktop-app-info.h>
 #include <libxfdashboard/application-database.h>
 #include <libxfdashboard/debug.h>
+#include <libxfdashboard/utils.h>
 
 #include <libxfce4ui/libxfce4ui.h>
 #include <libxfce4util/libxfce4util.h>
@@ -96,6 +97,7 @@ typedef struct
 	gchar	*display;
 	gchar	*startupNotificationID;
 	gchar	*desktopFile;
+	gchar	**privateEnvironment;
 } XfdashboardDesktopAppInfoChildSetupData;
 
 /* Load secondary source file if not already done.
@@ -616,10 +618,16 @@ static void _xfdashboard_desktop_app_info_set_file(XfdashboardDesktopAppInfo *se
 static void _xfdashboard_desktop_app_info_on_child_spawned(gpointer inUserData)
 {
 	XfdashboardDesktopAppInfoChildSetupData		*data=(XfdashboardDesktopAppInfoChildSetupData*)inUserData;
+	gchar										**iter;
 
 	g_return_if_fail(data);
 
-	/* Set up environment */
+	/* Set up environment, without the variables meant for xfdashboard only */
+	for(iter=data->privateEnvironment; iter && *iter; iter++)
+	{
+		if(**iter) g_unsetenv(*iter);
+	}
+
 	if(data->display)
 	{
 		g_setenv("DISPLAY", data->display, TRUE);
@@ -793,6 +801,7 @@ static gboolean _xfdashboard_desktop_app_info_launch_appinfo_internal(Xfdashboar
 	childSetup.display=display;
 	childSetup.startupNotificationID=startupNotificationID;
 	childSetup.desktopFile=desktopFile;
+	childSetup.privateEnvironment=xfdashboard_get_private_environment();
 	success=g_spawn_async(workingDirectory,
 							argv,
 							NULL,
@@ -916,6 +925,7 @@ static gboolean _xfdashboard_desktop_app_info_launch_appinfo_internal(Xfdashboar
 	/* Release allocated resources */
 	if(expanded) g_free(expanded);
 	if(argv) g_strfreev(argv);
+	if(childSetup.privateEnvironment) g_strfreev(childSetup.privateEnvironment);
 	if(desktopFile) g_free(desktopFile);
 	if(startupNotificationID) g_free(startupNotificationID);
 	if(display) g_free(display);

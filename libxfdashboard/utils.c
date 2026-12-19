@@ -138,6 +138,27 @@ void xfdashboard_notify(ClutterActor *inSender,
 }
 
 /**
+ * xfdashboard_get_private_environment:
+ *
+ * Returns the names of environment variables which are meant for xfdashboard
+ * only, e.g. GDK_SCALE to draw at another scale than the desktop, and which must
+ * not be inherited by the applications it launches. They are listed in the
+ * environment variable XFDASHBOARD_PRIVATE_ENV, separated by colons.
+ *
+ * Return value: (transfer full): A %NULL-terminated list of names or %NULL if
+ *   there are none. Use g_strfreev() to free return value.
+ */
+gchar** xfdashboard_get_private_environment(void)
+{
+	const gchar					*names;
+
+	names=g_getenv("XFDASHBOARD_PRIVATE_ENV");
+	if(!names || !*names) return(NULL);
+
+	return(g_strsplit(names, ":", -1));
+}
+
+/**
  * xfdashboard_create_app_context:
  * @inWorkspace: The workspace where to place application windows on or %NULL
  *
@@ -159,6 +180,8 @@ GAppLaunchContext* xfdashboard_create_app_context(XfdashboardWindowTrackerWorksp
 	GdkAppLaunchContext			*context;
 	const ClutterEvent			*event;
 	XfdashboardWindowTracker	*tracker;
+	gchar						**privateEnvironment;
+	gchar						**iter;
 
 	g_return_val_if_fail(inWorkspace==NULL || XFDASHBOARD_IS_WINDOW_TRACKER_WORKSPACE(inWorkspace), NULL);
 
@@ -181,6 +204,14 @@ GAppLaunchContext* xfdashboard_create_app_context(XfdashboardWindowTrackerWorksp
 	context=gdk_display_get_app_launch_context(gdk_display_get_default());
 	if(event) gdk_app_launch_context_set_timestamp(context, clutter_event_get_time(event));
 	gdk_app_launch_context_set_desktop(context, xfdashboard_window_tracker_workspace_get_number(inWorkspace));
+
+	/* Keep our own environment variables from applications launched by GIO */
+	privateEnvironment=xfdashboard_get_private_environment();
+	for(iter=privateEnvironment; iter && *iter; iter++)
+	{
+		if(**iter) g_app_launch_context_unsetenv(G_APP_LAUNCH_CONTEXT(context), *iter);
+	}
+	g_strfreev(privateEnvironment);
 
 	/* Return application context */
 	return(G_APP_LAUNCH_CONTEXT(context));

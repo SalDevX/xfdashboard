@@ -90,6 +90,7 @@ void xfdashboard_notify(ClutterActor *inSender,
 							const gchar *inFormat, ...)
 							G_GNUC_PRINTF(3, 4);
 
+gchar** xfdashboard_get_private_environment(void);
 GAppLaunchContext* xfdashboard_create_app_context(XfdashboardWindowTrackerWorkspace *inWorkspace);
 
 ClutterActor* xfdashboard_find_actor_by_name(ClutterActor *inActor, const gchar *inName);
